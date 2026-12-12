@@ -33,8 +33,11 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  button.n-tile .n-tile-face {
-    /* Keep the same paint layer when the face returns to full size. */
+  /* A face on its own layer is drawn once and then placed: at 125 % or 150 %
+     the island's centring and the gallery's zoom put it between device pixels,
+     and its icon and text come out soft. Only a face being hovered or pressed
+     gets the layer; at rest it is painted with the island, sharp. */
+  button.n-tile:is(:hover, :active) .n-tile-face {
     will-change: scale;
   }
 }
