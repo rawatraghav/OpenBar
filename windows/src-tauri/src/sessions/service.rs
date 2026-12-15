@@ -3841,13 +3841,13 @@ impl Service {
     /// key does; the session stays alive and waits for the next prompt (#309).
     /// None when it was sent, else why not.
     fn stop(&self, session: &str) -> Option<&'static str> {
-        let (pid, located) = {
+        let (pid, located, restored) = {
             let inner = self.inner.lock().unwrap();
             let Some(current) = inner.sessions.iter().find(|s| s.id == session) else {
                 return Some("unreachable");
             };
             match stop_target(&inner, current) {
-                Ok(target) => target,
+                Ok((pid, located)) => (pid, located, inner.engine.unanswered_prompt(session)),
                 Err(why) => return Some(why),
             }
         };
@@ -3865,6 +3865,20 @@ impl Service {
         }
         match hosts::press(pid as u32, &located, hosts::Key::Escape) {
             Ok(()) => {
+                // Stopped before the model answered, the prompt goes back to
+                // the input: cleared once Claude Code rests, before anything
+                // else is typed there.
+                if let Some(prompt) = restored
+                    && rests(pid, session)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    let _ = hosts::press_times(
+                        pid as u32,
+                        &located,
+                        hosts::Key::ClearRow,
+                        clear_restored(&prompt),
+                    );
+                }
                 let t = now();
                 let mut inner = self.inner.lock().unwrap();
                 inner.stopped.insert(session.to_owned(), t);
@@ -5591,6 +5605,54 @@ fn stop_target(inner: &Inner, session: &Session) -> Result<(i32, Located), &'sta
     }
 }
 
+/// Waits up to 3 s for the registry to show the session at rest after a
+/// stop, its input free: never into a dialog that opened meanwhile.
+fn rests(pid: i32, session: &str) -> bool {
+    let Some(home) = hooks::installer::home_dir() else {
+        return false;
+    };
+    for _ in 0..20 {
+        let fresh = registry::scan(&registry_files(&home), pid_domains(), process_start);
+        let Some(record) = fresh.records.iter().find(|r| r.pid == pid) else {
+            return false;
+        };
+        if record.session_id != session {
+            return false;
+        }
+        match record.status {
+            Some(models::RegistryStatus::Busy) => {
+                std::thread::sleep(std::time::Duration::from_millis(150))
+            }
+            status => {
+                return matches!(
+                    status,
+                    Some(models::RegistryStatus::Idle | models::RegistryStatus::Shell)
+                );
+            }
+        }
+    }
+    false
+}
+
+/// How many times Ctrl-U clears the prompt Escape put back in Claude Code's
+/// input when the turn it stopped was never answered, so the next reply
+/// isn't typed after it: a press clears a row, as wrapped on screen, and a
+/// press with nothing left clears nothing. Rows are counted 20 columns wide,
+/// narrower than a pane Claude Code is usable in, with two to spare; words
+/// not known count as 40 rows. As `ClaudeSessionStop.clearRestored`.
+fn clear_restored(prompt: &str) -> u32 {
+    let rows = if prompt.is_empty() {
+        40
+    } else {
+        prompt
+            .split('\n')
+            .map(|line| (line.chars().count() as u32).div_ceil(20).max(1))
+            .sum::<u32>()
+            + 2
+    };
+    rows.min(200)
+}
+
 /// Why `/compact` can't be typed into a session: the ways a reply reaches
 /// it, while it isn't working (#309).
 fn compact_refusal(session: &Session, asking: bool) -> Option<&'static str> {
@@ -7173,6 +7235,36 @@ mod tests {
     use crate::sessions::codex::state::State as CodexState;
     use crate::sessions::models::SessionPhase;
     use serde_json::json;
+
+    #[test]
+    fn a_prompt_put_back_by_a_stop_is_cleared_row_by_row() {
+        assert_eq!(
+            clear_restored("Run the tests"),
+            3,
+            "a short prompt: its row and two to spare"
+        );
+        assert_eq!(
+            clear_restored("Run the whole suite\nthen the linter\nand the build"),
+            5,
+            "a row a line"
+        );
+        assert_eq!(
+            clear_restored(&"a".repeat(41)),
+            5,
+            "a long line counts its rows 20 wide"
+        );
+        assert_eq!(
+            clear_restored("one\n\ntwo"),
+            5,
+            "an empty line is a row too"
+        );
+        assert_eq!(clear_restored(""), 40, "words not read: 40 rows");
+        assert_eq!(
+            clear_restored(&"word ".repeat(2000)),
+            200,
+            "never more than 200 presses"
+        );
+    }
 
     #[test]
     fn an_agent_that_takes_only_words_gets_the_pictures_paths() {

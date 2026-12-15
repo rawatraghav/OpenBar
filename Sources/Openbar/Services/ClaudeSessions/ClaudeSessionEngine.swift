@@ -27,6 +27,10 @@ final class ClaudeSessionEngine {
         /// nothing typed, said or run since; and when the turn before began.
         var registryOnly = false
         var startedBefore: Date?
+        /// The model wrote, ran or was cut off by something in the open turn.
+        /// Escape before it does leaves no line in the transcript, and Claude
+        /// Code puts the prompt back in its input (#309).
+        var answered = false
         var turnEnded: Date?
         var completed = true
         /// The newest moment a hook or transcript line told of.
@@ -156,7 +160,9 @@ final class ClaudeSessionEngine {
                     if let before = entry.ledgerBefore { entry.turnLedger = before }
                     entry.ledgerBefore = nil
                 } else {
-                    end(at: changed, completed: true, in: &entry)
+                    // A turn the model never answered was stopped by Escape:
+                    // it ended, but nothing finished (#309).
+                    end(at: changed, completed: entry.answered, in: &entry)
                 }
                 activity[id] = entry
             }
@@ -339,6 +345,17 @@ final class ClaudeSessionEngine {
 
     /// The permission the island shows for a session: the oldest one asked.
     func permission(of id: String) -> ClaudePermission? { activity[id]?.permissions.first }
+
+    /// The prompt of the open turn while the model hasn't answered it: Escape
+    /// stops such a turn and Claude Code puts the prompt back in its input
+    /// (#309). "" when its words aren't known (without previews, or the same
+    /// words as the prompt before); nil once the model wrote or ran anything,
+    /// or with no prompt seen.
+    func unansweredPrompt(of id: String) -> String? {
+        guard let entry = activity[id], entry.turnOpen, !entry.answered, !entry.registryOnly else { return nil }
+        let since = entry.turnStarted ?? .distantPast
+        return entry.chat.last { $0.role == .user && $0.at >= since }?.text ?? ""
+    }
 
     /// The ask with this id the session holds, first or behind it (#269).
     func permission(_ requestID: String, of id: String) -> ClaudePermission? {
@@ -551,6 +568,7 @@ final class ClaudeSessionEngine {
         case .text(let text, let date, let endsTurn):
             if policy.previews { entry.lastText = text }
             say(text, as: .assistant, at: date, endsTurn: endsTurn, in: &entry)
+            answer(at: date, in: &entry)
             touch(date, in: &entry)
         case .prompt(let text, let date, let images):
             say(text, as: .user, at: date, images: images, in: &entry)
@@ -566,8 +584,12 @@ final class ClaudeSessionEngine {
             entry.sessionLedger.edited(path: path, added: added, removed: removed, at: at, tool: tool, previews: policy.previews)
         case .editDiff(let diffs, let at, let tool):
             if policy.previews { entry.turnLedger.add(diffs: diffs, at: at, tool: tool) }
-        case .turnFailed(let at): entry.failedAt = at
+        case .turnFailed(let at):
+            entry.failedAt = at
+            answer(at: at, in: &entry)
         case .usage(let key, let tokens, let cost):
+            // Not an answer: Claude Code's request lines repeat the usage of
+            // replies before.
             let known = entry.usage[key]
             entry.usage[key] = (known?.tokens.merged(with: tokens) ?? tokens, max(known?.cost ?? 0, cost))
         case .subagentActivity(let id, let date):
@@ -625,6 +647,7 @@ final class ClaudeSessionEngine {
         case .limitReached(let stop):
             // A stop read late never replaces a newer one.
             if (entry.limit?.at ?? .distantPast) <= stop.at { entry.limit = stop }
+            answer(at: stop.at, in: &entry)
             touch(stop.at, in: &entry)
         }
     }
@@ -685,9 +708,11 @@ final class ClaudeSessionEngine {
             }
             entry.permissions.removeAll { $0.requestID == permission.requestID }
             entry.permissions.append(permission)
+            answer(at: date, in: &entry)
         case .notification(let type): if Self.asks(type) { entry.asked = date }
         case .stopped(let text):
             if policy.previews, let text { entry.lastText = text }
+            answer(at: date, in: &entry)
             end(at: date, completed: true, in: &entry)
         case .subagentStarted(let id, let type):
             // The hook adds to what the transcript already told, never resets it.
@@ -762,6 +787,7 @@ final class ClaudeSessionEngine {
             closeTools(at: date, in: &entry)
             entry.turnOpen = true
             entry.turnStarted = date
+            entry.answered = false
             // A list run to its end belongs to the turns before (#215).
             if entry.tasks?.finished == true { entry.tasks = nil }
             // The handoff counts this turn's work alone (#404).
@@ -809,6 +835,7 @@ final class ClaudeSessionEngine {
         let mark = policy.previews ? tool.handoff : tool.handoff?.stripped()
         entry.turnLedger.started(tool: tool.id, mark, at: tool.started)
         entry.sessionLedger.started(tool: tool.id, mark, at: tool.started)
+        answer(at: tool.started, in: &entry)
         touch(tool.started, in: &entry)
     }
 
@@ -831,6 +858,13 @@ final class ClaudeSessionEngine {
         for index in entry.tools.indices where entry.tools[index].isRunning {
             entry.tools[index].finished = max(date, entry.tools[index].started)
         }
+    }
+
+    /// The model wrote, ran or asked something at `date`: an answer to the
+    /// open turn unless it's older, as when Claude Code rewrites the
+    /// transcript and the turns before are read again.
+    private func answer(at date: Date, in entry: inout Activity) {
+        if date >= entry.turnStarted ?? .distantPast { entry.answered = true }
     }
 
     private func touch(_ date: Date, in entry: inout Activity) {

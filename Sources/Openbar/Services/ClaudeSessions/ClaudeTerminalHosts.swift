@@ -165,6 +165,9 @@ enum ClaudeKey: Equatable {
     case tab
     /// A letter its dialog takes: Cline's `n` for Deny (#241).
     case letter(Character)
+    /// Ctrl-U: clears a row of Claude Code's input, as wrapped on screen,
+    /// once a stop put the prompt back there (#309).
+    case clearRow
 
     /// What a terminal sends the program for it.
     var bytes: String {
@@ -175,6 +178,7 @@ enum ClaudeKey: Equatable {
         case .escape: return "\u{1B}"
         case .tab: return "\t"
         case .letter(let letter): return String(letter)
+        case .clearRow: return "\u{15}"
         }
     }
 
@@ -187,11 +191,19 @@ enum ClaudeKey: Equatable {
         case .escape: return "Escape"
         case .tab: return "Tab"
         case .letter(let letter): return String(letter)
+        case .clearRow: return "C-u"
         }
     }
 
-    /// The key's name for zellij's `send-keys`, which calls Escape `Esc`.
-    var zellijName: String { self == .escape ? "Esc" : multiplexerName }
+    /// The key's name for zellij's `send-keys`: modifiers by name before the
+    /// key (`Ctrl u`), and Escape as `Esc`. tmux's `C-u` isn't a key to zellij.
+    var zellijName: String {
+        switch self {
+        case .escape: return "Esc"
+        case .clearRow: return "Ctrl u"
+        default: return multiplexerName
+        }
+    }
 
     /// The key's name for kitty's `send-key`.
     var kittyName: String {
@@ -202,6 +214,7 @@ enum ClaudeKey: Equatable {
         case .escape: return "escape"
         case .tab: return "tab"
         case .letter(let letter): return String(letter)
+        case .clearRow: return "ctrl+u"
         }
     }
 
@@ -215,6 +228,7 @@ enum ClaudeKey: Equatable {
         case .escape: return "(character id 27)"
         case .tab: return "(character id 9)"
         case .letter(let letter): return "\"\(letter)\""
+        case .clearRow: return "(character id 21)"
         }
     }
 

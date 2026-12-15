@@ -46,6 +46,18 @@ enum ClaudeSessionStop {
         return ClaudeTyping.takesKeys(host)
     }
 
+    /// What clears the prompt Escape put back in Claude Code's input when the
+    /// turn it stopped was never answered (#309), so the next reply isn't
+    /// typed after it: Ctrl-U clears a row a press, as wrapped on screen, and
+    /// a press with nothing left clears nothing. Rows are counted 20 columns
+    /// wide, narrower than a pane Claude Code is usable in, with two to
+    /// spare; words not read count as 40 rows.
+    static func clearRestored(_ prompt: String) -> [ClaudeKey] {
+        let rows = prompt.isEmpty ? 40 : prompt.split(separator: "\n", omittingEmptySubsequences: false)
+            .reduce(2) { $0 + max(1, ($1.count + 19) / 20) }
+        return Array(repeating: .clearRow, count: min(rows, 200))
+    }
+
     /// What Compact types: `/compact`, and the person's note on one line.
     static func command(_ note: String) -> String {
         let note = String(note.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(1000))

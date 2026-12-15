@@ -1278,12 +1278,19 @@ final class ClaudeSessionService: ObservableObject {
                                                        takesEscape: ClaudeSessionStop.takesEscape(session.host)) {
                 return done(refusal)
             }
+            let restored = engine.unansweredPrompt(of: id)
             actions.async { [self] in
                 // A dialog may have opened since the island last looked: Escape would answer it.
                 let now = ClaudeSessionRegistryReader.read(folders).first { $0.pid == session.pid }
                 if now?.sessionID != session.id { return done(.unreachable) }
                 if now?.status == .waiting { return done(.waiting) }
                 guard ClaudeTerminalReply.press([.keys([.escape])], to: session) == nil else { return done(.unreachable) }
+                // Stopped before the model answered, the prompt goes back to the
+                // input: cleared once Claude Code rests, before anything else is
+                // typed there (#309).
+                if let restored, Self.rests(session, folders: folders) {
+                    _ = ClaudeTerminalReply.press([.wait(0.3), .keys(ClaudeSessionStop.clearRestored(restored))], to: session)
+                }
                 queue.async { [self] in
                     stopped[id] = Date()
                     publish(now: Date())
@@ -1291,6 +1298,19 @@ final class ClaudeSessionService: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Waits up to 3 s for the registry to show the session at rest after a
+    /// stop, its input free. Actions queue.
+    private static func rests(_ session: ClaudeSession, folders: [URL]) -> Bool {
+        for _ in 0..<20 {
+            let now = ClaudeSessionRegistryReader.read(folders).first { $0.pid == session.pid }
+            guard now?.sessionID == session.id else { return false }
+            // Never into a dialog that opened meanwhile.
+            if now?.status != .busy { return now?.status == .idle || now?.status == .shell }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        return false
     }
 
     /// Ends a command the session left running, and what it started (#440).

@@ -74,6 +74,10 @@ struct Activity {
     /// nothing typed, said or run since; and when the turn before began.
     registry_only: bool,
     started_before: Option<Time>,
+    /// The model wrote, ran or was cut off by something in the open turn.
+    /// Escape before it does leaves no line in the transcript, and Claude
+    /// Code puts the prompt back in its input (#309).
+    answered: bool,
     turn_ended: Option<Time>,
     completed: bool,
     /// The newest moment a hook or transcript line told of.
@@ -133,6 +137,7 @@ impl Activity {
             turn_started: None,
             registry_only: false,
             started_before: None,
+            answered: false,
             turn_ended: None,
             completed: true,
             last_fact: None,
@@ -313,7 +318,10 @@ impl Engine {
                     entry.registry_only = false;
                     entry.handoff.restore();
                 } else {
-                    end(changed, true, entry);
+                    // A turn the model never answered was stopped by Escape:
+                    // it ended, but nothing finished (#309).
+                    let answered = entry.answered;
+                    end(changed, answered, entry);
                 }
             }
             // Claude Code reads busy while any subagent works, in the turn or
@@ -525,6 +533,28 @@ impl Engine {
 
     pub fn permission(&self, id: &str) -> Option<&Permission> {
         self.activity.get(id)?.permissions.first()
+    }
+
+    /// The prompt of the open turn while the model hasn't answered it:
+    /// Escape stops such a turn and Claude Code puts the prompt back in its
+    /// input (#309). "" when its words aren't known (without previews, or
+    /// the same words as the prompt before); None once the model wrote or
+    /// ran anything, or with no prompt seen.
+    pub fn unanswered_prompt(&self, id: &str) -> Option<String> {
+        let entry = self.activity.get(id)?;
+        if !entry.turn_open || entry.answered || entry.registry_only {
+            return None;
+        }
+        let since = entry.turn_started.unwrap_or(DISTANT_PAST);
+        Some(
+            entry
+                .chat
+                .iter()
+                .rev()
+                .find(|m| m.role == ChatRole::User && m.at >= since)
+                .map(|m| m.text.clone())
+                .unwrap_or_default(),
+        )
     }
 
     /// The ask with this id the session holds, first or behind it (#269).
@@ -1089,6 +1119,7 @@ fn apply_fact(fact: &TranscriptFact, previews: bool, entry: &mut Activity) {
                 entry.last_text = Some(text.clone());
             }
             say(text, ChatRole::Assistant, *at, *ends_turn, previews, entry);
+            answer(*at, entry);
             touch(*at, entry);
         }
         TranscriptFact::Prompt { text, at } => {
@@ -1133,7 +1164,10 @@ fn apply_fact(fact: &TranscriptFact, previews: bool, entry: &mut Activity) {
                 EditSeen::new(path, *added, *removed, diff.clone(), previews),
             );
         }
-        TranscriptFact::TurnFailed(at) => entry.failed_at = Some(*at),
+        TranscriptFact::TurnFailed(at) => {
+            entry.failed_at = Some(*at);
+            answer(*at, entry);
+        }
         TranscriptFact::Usage { key, tokens, cost } => {
             let merged = match entry.usage.get(key) {
                 Some((known, priced)) => (known.merged(tokens), priced.max(*cost)),
@@ -1271,6 +1305,7 @@ fn apply_fact(fact: &TranscriptFact, previews: bool, entry: &mut Activity) {
             if entry.limit.is_none_or(|known| known.at <= stop.at) {
                 entry.limit = Some(*stop);
             }
+            answer(stop.at, entry);
             touch(stop.at, entry);
         }
     }
@@ -1350,6 +1385,7 @@ fn apply_hook(event: HookEvent, date: Time, previews: bool, entry: &mut Activity
                 .permissions
                 .retain(|p| p.request_id != permission.request_id);
             entry.permissions.push(permission);
+            answer(date, entry);
         }
         HookEvent::Notification { kind, message } => {
             if asks(&kind) {
@@ -1366,6 +1402,7 @@ fn apply_hook(event: HookEvent, date: Time, previews: bool, entry: &mut Activity
             if previews && let Some(text) = last_text {
                 entry.last_text = Some(text);
             }
+            answer(date, entry);
             end(date, true, entry);
         }
         HookEvent::SubagentStarted { id, agent_type } => {
@@ -1459,6 +1496,7 @@ fn begin(date: Time, entry: &mut Activity) {
         close_tools(date, entry);
         entry.turn_open = true;
         entry.turn_started = Some(date);
+        entry.answered = false;
         entry.handoff.begin();
         // A list run to its end belongs to the turns before (#215).
         if entry.tasks.as_ref().is_some_and(TaskProgress::finished) {
@@ -1514,6 +1552,7 @@ fn start(mut tool: ToolUse, previews: bool, entry: &mut Activity) {
     if let Some(seen) = seen {
         entry.handoff.started(&id, *seen);
     }
+    answer(started, entry);
     touch(started, entry);
 }
 
@@ -1543,6 +1582,15 @@ fn finish(id: &str, date: Time, failed: bool, entry: &mut Activity) {
 fn close_tools(date: Time, entry: &mut Activity) {
     for tool in entry.tools.iter_mut().filter(|tool| tool.is_running()) {
         tool.finished = Some(date.max(tool.started));
+    }
+}
+
+/// The model wrote, ran or asked something at `date`: an answer to the open
+/// turn unless it's older, as when Claude Code rewrites the transcript and
+/// the turns before are read again.
+fn answer(date: Time, entry: &mut Activity) {
+    if date >= entry.turn_started.unwrap_or(DISTANT_PAST) {
+        entry.answered = true;
     }
 }
 
@@ -1972,6 +2020,121 @@ mod tests {
         assert!(
             finished_event(&recap.snapshot(at(1004.0)).events),
             "a turn the transcript shows still finishes when the registry goes idle"
+        );
+
+        // Escape before the model answers leaves no line in the transcript,
+        // and Claude Code puts the prompt back in its input (#309).
+        let mut cut = previewing();
+        cut.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        cut.ingest_facts(
+            "s1",
+            &[began(1.0), text("Added two tests.", 2.0), ended(3.0, true)],
+            at(3.0),
+        );
+        cut.ingest_records(vec![record(IDLE, 3.0)], at(3.0));
+        cut.snapshot(at(4.0));
+        assert_eq!(
+            cut.unanswered_prompt("s1"),
+            None,
+            "no prompt waits once the turn ended"
+        );
+        cut.ingest_hook(hook(HookEvent::PromptSubmitted, 10.0), at(10.0));
+        cut.ingest_facts(
+            "s1",
+            &[
+                began(10.0),
+                TranscriptFact::Prompt {
+                    text: "Run the whole suite\nthen the linter".into(),
+                    at: at(10.0),
+                },
+            ],
+            at(10.0),
+        );
+        cut.ingest_records(vec![record(BUSY, 10.0)], at(10.0));
+        cut.snapshot(at(11.0));
+        assert_eq!(
+            cut.unanswered_prompt("s1").as_deref(),
+            Some("Run the whole suite\nthen the linter"),
+            "the prompt the model hasn't answered yet"
+        );
+        // Claude Code rewrites the transcript with a new prompt, and the turns before are read again.
+        cut.ingest_facts(
+            "s1",
+            &[
+                text("Added two tests.", 2.0),
+                TranscriptFact::ToolStarted(tool("t0", 2.0, "Bash", None)),
+                ended(3.0, true),
+            ],
+            at(12.0),
+        );
+        assert!(
+            cut.unanswered_prompt("s1").is_some(),
+            "words and tools of the turns before, read again, answer nothing"
+        );
+        cut.ingest_records(vec![record(IDLE, 20.0)], at(20.0));
+        let stopped = cut.snapshot(at(21.0));
+        assert!(
+            stopped.sessions[0].phase == SessionPhase::Idle
+                && !stopped.sessions[0].turn_completed
+                && stopped.sessions[0].turn_ended_at == Some(at(20.0)),
+            "stopped before it was answered, the turn ended without finishing"
+        );
+        assert!(
+            !finished_event(&stopped.events),
+            "so no notice says it finished"
+        );
+        assert_eq!(
+            stopped.sessions[0].last_text.as_deref(),
+            Some("Added two tests."),
+            "the words before stay the turn before's"
+        );
+        assert_eq!(cut.unanswered_prompt("s1"), None, "and no prompt waits");
+
+        let mut ran = Engine::default();
+        ran.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        ran.ingest_hook(hook(HookEvent::PromptSubmitted, 1.0), at(1.0));
+        assert_eq!(
+            ran.unanswered_prompt("s1").as_deref(),
+            Some(""),
+            "a prompt not answered, its words not read"
+        );
+        ran.ingest_hook(
+            hook(HookEvent::ToolStarted(tool("t1", 2.0, "Bash", None)), 2.0),
+            at(2.0),
+        );
+        assert_eq!(
+            ran.unanswered_prompt("s1"),
+            None,
+            "a tool the model ran answers it"
+        );
+        ran.snapshot(at(3.0));
+        ran.ingest_records(vec![record(IDLE, 5.0)], at(5.0));
+        let ended_run = ran.snapshot(at(6.0));
+        assert!(
+            ended_run.sessions[0].phase == SessionPhase::Finished
+                && finished_event(&ended_run.events),
+            "and a turn that ran something still finishes when the registry goes idle"
+        );
+
+        let mut lagging = Engine::default();
+        lagging.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        lagging.ingest_hook(hook(HookEvent::PromptSubmitted, 1.0), at(1.0));
+        lagging.snapshot(at(2.0));
+        lagging.ingest_records(vec![record(IDLE, 5.0)], at(5.0));
+        lagging.ingest_facts("s1", &[text("Fixed.", 3.0), ended(4.0, true)], at(5.0));
+        let caught_up = lagging.snapshot(at(6.0));
+        assert!(
+            caught_up.sessions[0].phase == SessionPhase::Finished
+                && finished_event(&caught_up.events),
+            "an answer read in the same pass as the idle registry still finishes the turn"
+        );
+
+        let mut recapping = Engine::default();
+        recapping.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        assert_eq!(
+            recapping.unanswered_prompt("s1"),
+            None,
+            "busy with no prompt seen, as while a recap is written, puts nothing back"
         );
 
         let mut render = Engine::default();

@@ -406,6 +406,7 @@ pub fn keysyms(key: crate::hosts::Key) -> Vec<u32> {
         Key::Digit(n) => vec![0x30 + u32::from(n.min(9))],
         Key::Letter(c) if c.is_ascii_uppercase() => vec![SHIFT, u32::from(c.to_ascii_lowercase())],
         Key::Letter(c) => vec![u32::from(c)],
+        Key::ClearRow => vec![CONTROL, 0x75],
     }
 }
 

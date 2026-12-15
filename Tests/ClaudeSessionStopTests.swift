@@ -8,6 +8,7 @@ enum ClaudeSessionStopTests {
     static func run(_ suite: TestSuite) {
         suite.run("stop goes only to a working claude turn") { stop(suite) }
         suite.run("escape alone, never with a return") { escape(suite) }
+        suite.run("a prompt put back by a stop is cleared row by row") { restored(suite) }
         suite.run("compact goes only to a session that is not working") { compact(suite) }
         suite.run("compact command and stopped by you") { command(suite) }
     }
@@ -56,6 +57,20 @@ enum ClaudeSessionStopTests {
         suite.expect(ClaudeSessionStop.takesEscape(.tmux(ClaudeTmuxPane(tmux: "/tmp/t,42,0", pane: "%1")!)), "tmux")
         suite.expect(!ClaudeSessionStop.takesEscape(.ghostty(tty: "/dev/ttys001")), "Ghostty takes no keys")
         suite.expect(!ClaudeSessionStop.takesEscape(.unknown), "unknown")
+    }
+
+    static func restored(_ suite: TestSuite) {
+        let rows = { (prompt: String) in ClaudeSessionStop.clearRestored(prompt).count }
+        suite.expect(ClaudeSessionStop.clearRestored("Run the tests").allSatisfy { $0 == .clearRow }, "Ctrl-U alone")
+        suite.expect(rows("Run the tests") == 3, "a short prompt: its row and two to spare")
+        suite.expect(rows("Run the whole suite\nthen the linter\nand the build") == 5, "a row a line")
+        suite.expect(rows(String(repeating: "a", count: 41)) == 5, "a long line counts its rows 20 wide")
+        suite.expect(rows("one\n\ntwo") == 5, "an empty line is a row too")
+        suite.expect(rows("") == 40, "words not read: 40 rows")
+        suite.expect(rows(String(repeating: "word ", count: 2000)) == 200, "never more than 200 presses")
+        suite.expect(ClaudeKey.clearRow.bytes == "\u{15}" && ClaudeKey.clearRow.multiplexerName == "C-u"
+                     && ClaudeKey.clearRow.zellijName == "Ctrl u" && ClaudeKey.clearRow.kittyName == "ctrl+u"
+                     && ClaudeKey.clearRow.appleScript == "(character id 21)", "Ctrl-U in each terminal's words")
     }
 
     static func compact(_ suite: TestSuite) {

@@ -187,6 +187,65 @@ enum ClaudeSessionEngineTests {
         suite.expect(recap.snapshot(now: at(1004)).events.contains { if case .finished = $0 { return true }; return false },
                      "a turn the transcript shows still finishes when the registry goes idle")
 
+        // Escape before the model answers leaves no line in the transcript,
+        // and Claude Code puts the prompt back in its input (#309).
+        let cut = ClaudeSessionEngine(policy: ClaudeContentPolicy(previews: true))
+        cut.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        cut.ingest(sessionID: "s1", facts: [.turnBegan(at(1)), .text("Added two tests.", at: at(2), endsTurn: true),
+                                            .turnEnded(at(3), completed: true)], now: at(3))
+        cut.ingest(records: [record(status: .idle, changed: 3)], now: at(3))
+        _ = cut.snapshot(now: at(4))
+        suite.expect(cut.unansweredPrompt(of: "s1") == nil, "no prompt waits once the turn ended")
+        cut.ingest(hook: hook(.promptSubmitted, 10), now: at(10))
+        cut.ingest(sessionID: "s1", facts: [.turnBegan(at(10)), .prompt("Run the whole suite\nthen the linter", at: at(10))], now: at(10))
+        cut.ingest(records: [record(status: .busy, changed: 10)], now: at(10))
+        _ = cut.snapshot(now: at(11))
+        suite.expect(cut.unansweredPrompt(of: "s1") == "Run the whole suite\nthen the linter",
+                     "the prompt the model hasn't answered yet")
+        // Claude Code rewrites the transcript with a new prompt, and the turns before are read again.
+        cut.ingest(sessionID: "s1", facts: [.text("Added two tests.", at: at(2), endsTurn: true),
+                                            .toolStarted(tool("t0", 2)), .turnEnded(at(3), completed: true)], now: at(12))
+        suite.expect(cut.unansweredPrompt(of: "s1") == "Run the whole suite\nthen the linter",
+                     "words and tools of the turns before, read again, answer nothing")
+        cut.ingest(records: [record(status: .idle, changed: 20)], now: at(20))
+        let cutEnd = cut.snapshot(now: at(21))
+        suite.expect(cutEnd.sessions.first?.phase == .idle && cutEnd.sessions.first?.turnCompleted == false
+                     && cutEnd.sessions.first?.turnEndedAt == at(20),
+                     "stopped before it was answered, the turn ended without finishing")
+        suite.expect(!cutEnd.events.contains { if case .finished = $0 { return true }; return false },
+                     "so no notice says it finished")
+        suite.expect(cutEnd.sessions.first?.lastText == "Added two tests.", "the words before stay the turn before's")
+        suite.expect(cut.unansweredPrompt(of: "s1") == nil, "and no prompt waits")
+
+        let ranTool = ClaudeSessionEngine()
+        ranTool.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        ranTool.ingest(hook: hook(.promptSubmitted, 1), now: at(1))
+        suite.expect(ranTool.unansweredPrompt(of: "s1") == "", "a prompt not answered, its words not read")
+        ranTool.ingest(hook: hook(.toolStarted(tool("t1", 2)), 2), now: at(2))
+        suite.expect(ranTool.unansweredPrompt(of: "s1") == nil, "a tool the model ran answers it")
+        _ = ranTool.snapshot(now: at(3))
+        ranTool.ingest(records: [record(status: .idle, changed: 5)], now: at(5))
+        let ranEnd = ranTool.snapshot(now: at(6))
+        suite.expect(ranEnd.sessions.first?.phase == .finished
+                     && ranEnd.events.contains { if case .finished = $0 { return true }; return false },
+                     "and a turn that ran something still finishes when the registry goes idle")
+
+        let lagging = ClaudeSessionEngine()
+        lagging.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        lagging.ingest(hook: hook(.promptSubmitted, 1), now: at(1))
+        _ = lagging.snapshot(now: at(2))
+        lagging.ingest(records: [record(status: .idle, changed: 5)], now: at(5))
+        lagging.ingest(sessionID: "s1", facts: [.text("Fixed.", at: at(3), endsTurn: true), .turnEnded(at(4), completed: true)], now: at(5))
+        let caughtUp = lagging.snapshot(now: at(6))
+        suite.expect(caughtUp.sessions.first?.phase == .finished
+                     && caughtUp.events.contains { if case .finished = $0 { return true }; return false },
+                     "an answer read in the same pass as the idle registry still finishes the turn")
+
+        let registryOnly = ClaudeSessionEngine()
+        registryOnly.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        suite.expect(registryOnly.unansweredPrompt(of: "s1") == nil,
+                     "busy with no prompt seen, as while a recap is written, puts nothing back")
+
         let render = ClaudeSessionEngine()
         render.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
         render.ingest(sessionID: "s1", facts: [.turnBegan(at(1))], now: at(1))
