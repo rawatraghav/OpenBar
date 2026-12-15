@@ -3880,7 +3880,7 @@ impl Service {
         let written = transcript
             .as_deref()
             .and_then(|p| std::fs::metadata(p).ok())
-            .map_or(0, |m| m.len());
+            .map(|m| m.len());
         // A dialog the registry already knows of is never answered with Escape.
         if let Some(home) = hooks::installer::home_dir() {
             let files = registry_files(&home);
@@ -5645,6 +5645,10 @@ fn rests(pid: i32, session: &str) -> bool {
     for _ in 0..20 {
         let fresh = registry::scan(&registry_files(&home), pid_domains(), process_start);
         let record = fresh.records.iter().find(|r| r.pid == pid);
+        // Gone from the registry, rather than caught mid-rewrite: nothing to wait for.
+        if record.is_none() && !fresh.unreadable.contains(&pid) {
+            return false;
+        }
         if let Some(rests) = rest_of(
             record.is_some(),
             record.is_some_and(|r| r.session_id == session),
@@ -5680,9 +5684,10 @@ fn rest_of(
     }
 }
 
-/// What a transcript gained since it was `since` bytes long, at most 64 KB.
-fn written_since(path: Option<&Path>, since: u64) -> String {
-    let Some(mut file) = path.and_then(|p| File::open(p).ok()) else {
+/// What a transcript gained since it was `since` bytes long, at most 64 KB;
+/// nothing when its length before wasn't known.
+fn written_since(path: Option<&Path>, since: Option<u64>) -> String {
+    let (Some(since), Some(mut file)) = (since, path.and_then(|p| File::open(p).ok())) else {
         return String::new();
     };
     let mut bytes = Vec::new();
@@ -5720,7 +5725,7 @@ fn clear_restored(prompt: &str) -> u32 {
             + breaks
             + 2
     };
-    presses.min(200)
+    presses.min(400)
 }
 
 /// Why `/compact` can't be typed into a session: the ways a reply reaches
@@ -7336,8 +7341,8 @@ mod tests {
         assert_eq!(clear_restored(""), 40, "words not read: 40 rows");
         assert_eq!(
             clear_restored(&"word ".repeat(2000)),
-            200,
-            "never more than 200 presses"
+            400,
+            "never more than 400 presses"
         );
     }
 
@@ -7374,12 +7379,21 @@ mod tests {
         let len = std::fs::metadata(&path).unwrap().len();
         std::fs::write(&path, "before\nafter\n").unwrap();
         assert_eq!(
-            written_since(Some(&path), len),
+            written_since(Some(&path), Some(len)),
             "after\n",
             "only what came after"
         );
-        assert_eq!(written_since(Some(&path), 999), "", "past its end: nothing");
-        assert_eq!(written_since(None, 0), "");
+        assert_eq!(
+            written_since(Some(&path), Some(999)),
+            "",
+            "past its end: nothing"
+        );
+        assert_eq!(
+            written_since(Some(&path), None),
+            "",
+            "its length before not known: nothing"
+        );
+        assert_eq!(written_since(None, Some(0)), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

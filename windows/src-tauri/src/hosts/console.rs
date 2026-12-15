@@ -823,7 +823,7 @@ unsafe fn press_key(name: &str, times: u32) -> windows::core::Result<()> {
         }
         _ => return Ok(()),
     };
-    let records = records.repeat(times.clamp(1, 200) as usize);
+    let records = records.repeat(times.clamp(1, 400) as usize);
     let input = unsafe { console_input()? };
     let result = write_records(input, &records);
     unsafe {

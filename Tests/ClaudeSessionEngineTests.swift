@@ -262,6 +262,12 @@ enum ClaudeSessionEngineTests {
         _ = compact.snapshot(now: at(4))
         compact.ingest(records: [record(status: .idle, changed: 5)], now: at(5))
         suite.expect(compact.snapshot(now: at(6)).sessions.first?.turnCompleted == true, "a compaction answers its turn")
+        let autoCompact = ClaudeSessionEngine()
+        autoCompact.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        autoCompact.ingest(hook: hook(.promptSubmitted, 1), now: at(1))
+        autoCompact.ingest(sessionID: "s1", facts: [.compacted(at: at(3), before: 200_000, after: 20_000, auto: true)], now: at(3))
+        suite.expect(autoCompact.unansweredPrompt(of: "s1") == "",
+                     "one Claude Code starts by itself only makes room: the prompt still waits for its answer")
 
         // A turn that only ran tools ends on no words of its own.
         let quiet = ClaudeSessionEngine(policy: ClaudeContentPolicy(previews: true))
@@ -280,6 +286,14 @@ enum ClaudeSessionEngineTests {
                      "words the Stop hook names before the transcript are the turn's own")
         quiet.ingest(sessionID: "s1", facts: [.text("Fixed the import order.", at: at(21), endsTurn: true)], now: at(24))
         suite.expect(quiet.snapshot(now: at(25)).sessions.first?.turnText == "Fixed the import order.", "and once read too")
+        quiet.ingest(hook: hook(.promptSubmitted, 30), now: at(30))
+        quiet.ingest(hook: hook(.stopped(lastText: "Fixed the import order."), 32), now: at(32))
+        suite.expect(quiet.snapshot(now: at(33)).sessions.first?.turnText == "Fixed the import order.",
+                     "the same words as the turn before's, said again, are this turn's")
+        var untimed = ClaudeSessionStopTests.session(.finished)
+        untimed.lastText = "Done."
+        untimed.turnStarted = at(10)
+        suite.expect(untimed.turnText == "Done.", "an agent that doesn't tell when its words were said keeps them")
 
         let registryOnly = ClaudeSessionEngine()
         registryOnly.ingest(records: [record(status: .busy, changed: 0)], now: at(0))

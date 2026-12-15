@@ -693,7 +693,7 @@ pub fn press_times(pid: u32, located: &Located, key: Key, times: u32) -> Result<
     if !takes_keys(&located.host) {
         return Err(DeliveryError::Unreachable);
     }
-    let times = times.clamp(1, 200);
+    let times = times.clamp(1, 400);
     // Return and Ctrl-C go one at a time.
     if times > 1 && matches!(key, Key::Enter | Key::Interrupt) {
         for _ in 0..times {

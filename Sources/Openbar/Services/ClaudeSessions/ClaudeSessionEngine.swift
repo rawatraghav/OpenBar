@@ -59,6 +59,8 @@ final class ClaudeSessionEngine {
         var usage: [String: (tokens: AgentTokens, cost: Double)] = [:]
         var title: String?
         var lastText: String?
+        /// When those words were said (#309).
+        var lastTextAt: Date?
         var chat: [ClaudeChatMessage] = []
         /// Messages said so far, which numbers the next one.
         var said = 0
@@ -380,6 +382,7 @@ final class ClaudeSessionEngine {
         for id in activity.keys {
             activity[id]?.title = nil
             activity[id]?.lastText = nil
+            activity[id]?.lastTextAt = nil
             activity[id]?.chat = []
             if let background = activity[id]?.background {
                 activity[id]?.background = background.mapValues { var job = $0; job.label = nil; return job }
@@ -547,6 +550,7 @@ final class ClaudeSessionEngine {
             account: record.host.remoteAlias == nil ? record.configHome : nil,
             autoMode: SessionAutoMode.isAuto(claudeMode: entry.mode?.value),
             origin: record.host.remoteAlias == nil && ClaudeDesktop.isCodeTab(entrypoint: record.entrypoint) ? .desktop : nil)
+        session.lastTextAt = previews ? entry.lastTextAt : nil
         // What the turn left behind, once it ended (#404).
         if !entry.turnOpen, entry.turnEnded != nil {
             let built = SessionHandoff.build(turn: entry.turnLedger, session: entry.sessionLedger, tasks: tasks,
@@ -567,7 +571,10 @@ final class ClaudeSessionEngine {
         case .toolFinished(let id, let date, let failed, let unknown):
             finish(id, at: date, failed: failed, unknown: unknown, in: &entry)
         case .text(let text, let date, let endsTurn):
-            if policy.previews { entry.lastText = text }
+            if policy.previews {
+                entry.lastText = text
+                entry.lastTextAt = date
+            }
             say(text, as: .assistant, at: date, endsTurn: endsTurn, in: &entry)
             answer(at: date, in: &entry)
             touch(date, in: &entry)
@@ -644,8 +651,9 @@ final class ClaudeSessionEngine {
             if auto, before > 0 { known.compactAt = before }
             known.compactedAt = max(known.compactedAt ?? at, at)
             entry.context = known
-            // A /compact turn did its work.
-            answer(at: at, in: &entry)
+            // A /compact turn did its work. One Claude Code starts by itself
+            // only makes room for the answer still to come.
+            if !auto { answer(at: at, in: &entry) }
         case .permissionMode(let mode, let date): Self.setMode(mode, at: date, in: &entry)
         case .limitReached(let stop):
             // A stop read late never replaces a newer one.
@@ -714,7 +722,10 @@ final class ClaudeSessionEngine {
             answer(at: date, in: &entry)
         case .notification(let type): if Self.asks(type) { entry.asked = date }
         case .stopped(let text):
-            if policy.previews, let text { entry.lastText = text }
+            if policy.previews, let text {
+                entry.lastText = text
+                entry.lastTextAt = date
+            }
             answer(at: date, in: &entry)
             end(at: date, completed: true, in: &entry)
         case .subagentStarted(let id, let type):

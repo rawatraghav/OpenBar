@@ -99,6 +99,8 @@ struct Activity {
     context: Option<ContextUse>,
     title: Option<String>,
     last_text: Option<String>,
+    /// When those words were said (#309).
+    last_text_at: Option<Time>,
     chat: Vec<ChatMessage>,
     /// Messages said so far, which numbers the next one.
     said: i64,
@@ -151,6 +153,7 @@ impl Activity {
             context: None,
             title: None,
             last_text: None,
+            last_text_at: None,
             chat: Vec::new(),
             said: 0,
             branch: None,
@@ -589,6 +592,7 @@ impl Engine {
         for entry in self.activity.values_mut() {
             entry.title = None;
             entry.last_text = None;
+            entry.last_text_at = None;
             entry.chat.clear();
             for job in entry.background.values_mut() {
                 job.label = None;
@@ -1019,6 +1023,7 @@ fn session(
         } else {
             None
         },
+        last_text_at: entry.last_text_at.filter(|_| previews),
         hooked: entry.hooked,
         chat: if previews {
             entry.chat.clone()
@@ -1118,6 +1123,7 @@ fn apply_fact(fact: &TranscriptFact, previews: bool, entry: &mut Activity) {
         } => {
             if previews {
                 entry.last_text = Some(text.clone());
+                entry.last_text_at = Some(*at);
             }
             say(text, ChatRole::Assistant, *at, *ends_turn, previews, entry);
             answer(*at, entry);
@@ -1299,8 +1305,11 @@ fn apply_fact(fact: &TranscriptFact, previews: bool, entry: &mut Activity) {
                 known.compact_at = Some(*before);
             }
             known.compacted_at = Some(known.compacted_at.map_or(*at, |t| t.max(*at)));
-            // A /compact turn did its work.
-            answer(*at, entry);
+            // A /compact turn did its work. One Claude Code starts by itself
+            // only makes room for the answer still to come.
+            if !*auto {
+                answer(*at, entry);
+            }
         }
         TranscriptFact::PermissionMode { mode, at } => set_mode(mode, *at, entry),
         TranscriptFact::LimitReached(stop) => {
@@ -1404,6 +1413,7 @@ fn apply_hook(event: HookEvent, date: Time, previews: bool, entry: &mut Activity
         HookEvent::Stopped { last_text } => {
             if previews && let Some(text) = last_text {
                 entry.last_text = Some(text);
+                entry.last_text_at = Some(date);
             }
             answer(date, entry);
             end(date, true, entry);
@@ -2151,6 +2161,24 @@ mod tests {
             compact.snapshot(at(6.0)).sessions[0].turn_completed,
             "a compaction answers its turn"
         );
+        let mut auto_compact = Engine::default();
+        auto_compact.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        auto_compact.ingest_hook(hook(HookEvent::PromptSubmitted, 1.0), at(1.0));
+        auto_compact.ingest_facts(
+            "s1",
+            &[TranscriptFact::Compacted {
+                at: at(3.0),
+                before: 200_000,
+                after: 20_000,
+                auto: true,
+            }],
+            at(3.0),
+        );
+        assert_eq!(
+            auto_compact.unanswered_prompt("s1").as_deref(),
+            Some(""),
+            "one Claude Code starts by itself only makes room: the prompt still waits"
+        );
 
         // A turn that only ran tools ends on no words of its own.
         let mut quiet = previewing();
@@ -2186,6 +2214,21 @@ mod tests {
             quiet.snapshot(at(23.0)).sessions[0].turn_text(),
             Some("Fixed the import order."),
             "words the Stop hook names before the transcript are the turn's own"
+        );
+        quiet.ingest_hook(hook(HookEvent::PromptSubmitted, 30.0), at(30.0));
+        quiet.ingest_hook(
+            hook(
+                HookEvent::Stopped {
+                    last_text: Some("Fixed the import order.".into()),
+                },
+                32.0,
+            ),
+            at(32.0),
+        );
+        assert_eq!(
+            quiet.snapshot(at(33.0)).sessions[0].turn_text(),
+            Some("Fixed the import order."),
+            "the same words as the turn before's, said again, are this turn's"
         );
 
         let mut ran = Engine::default();

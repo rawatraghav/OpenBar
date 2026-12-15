@@ -1281,7 +1281,7 @@ final class ClaudeSessionService: ObservableObject {
             let restored = engine.unansweredPrompt(of: id)
             // Where its transcript ends now: what Claude Code writes after the stop tells how it took it.
             let transcript = transcripts[id]
-            let written = transcript.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? UInt64 } ?? 0
+            let written = transcript.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? UInt64 }
             actions.async { [self] in
                 // A dialog may have opened since the island last looked: Escape would answer it.
                 let now = ClaudeSessionRegistryReader.read(folders).first { $0.pid == session.pid }
@@ -1318,9 +1318,10 @@ final class ClaudeSessionService: ObservableObject {
         return false
     }
 
-    /// What a transcript gained since it was `since` bytes long, at most 64 KB.
-    private static func written(_ path: String?, since: UInt64) -> String {
-        guard let path, let file = FileHandle(forReadingAtPath: path) else { return "" }
+    /// What a transcript gained since it was `since` bytes long, at most 64 KB;
+    /// nothing when its length before wasn't known.
+    private static func written(_ path: String?, since: UInt64?) -> String {
+        guard let path, let since, let file = FileHandle(forReadingAtPath: path) else { return "" }
         defer { try? file.close() }
         guard (try? file.seek(toOffset: since)) != nil, let data = try? file.read(upToCount: 64 * 1024) else { return "" }
         return String(decoding: data, as: UTF8.self)

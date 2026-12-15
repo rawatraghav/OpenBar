@@ -56,7 +56,7 @@ enum ClaudeSessionStop {
     static func clearRestored(_ prompt: String) -> [ClaudeKey] {
         let lines = prompt.split(separator: "\n", omittingEmptySubsequences: false)
         let presses = prompt.isEmpty ? 40 : lines.reduce(2 + lines.count - 1) { $0 + max(1, ($1.count + 19) / 20) }
-        return Array(repeating: .clearRow, count: min(presses, 200))
+        return Array(repeating: .clearRow, count: min(presses, 400))
     }
 
     /// Whether a stop's wait for the session to rest goes on (nil), or ends

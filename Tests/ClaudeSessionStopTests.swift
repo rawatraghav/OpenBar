@@ -69,7 +69,7 @@ enum ClaudeSessionStopTests {
         suite.expect(rows(String(repeating: "a", count: 41)) == 5, "a long line counts its rows 20 wide")
         suite.expect(rows("one\n\ntwo") == 7, "an empty line is a row too")
         suite.expect(rows("") == 40, "words not read: 40 rows")
-        suite.expect(rows(String(repeating: "word ", count: 2000)) == 200, "never more than 200 presses")
+        suite.expect(rows(String(repeating: "word ", count: 2000)) == 400, "never more than 400 presses")
         suite.expect(ClaudeKey.clearRow.bytes == "\u{15}" && ClaudeKey.clearRow.multiplexerName == "C-u"
                      && ClaudeKey.clearRow.zellijName == "Ctrl u" && ClaudeKey.clearRow.kittyName == "ctrl+u"
                      && ClaudeKey.clearRow.appleScript == "(character id 21)", "Ctrl-U in each terminal's words")

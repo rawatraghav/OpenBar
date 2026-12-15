@@ -826,14 +826,14 @@ struct ClaudeSession: Equatable, Identifiable {
     /// Gated by content previews.
     var title: String?
     var lastText: String?
-    /// The words its last turn said last: `lastText`, unless the chat shows
-    /// them said in a turn before and nothing since, as when the turn only
-    /// ran tools and the Stop hook named no words.
+    /// When `lastText` was said, where the agent's reader tells (Claude Code).
+    var lastTextAt: Date? = nil
+    /// The words its last turn said last: `lastText`, unless they were said
+    /// before the turn began, as when the turn only ran tools and the Stop
+    /// hook named no words (#309). Agents that don't tell when keep `lastText`.
     var turnText: String? {
-        guard let text = lastText, let started = turnStarted else { return lastText }
-        let said = chat.filter { $0.role == .assistant }
-        if said.contains(where: { $0.at >= started }) { return text }
-        return said.contains { $0.text == text } ? nil : text
+        guard let said = lastTextAt, let started = turnStarted, said < started else { return lastText }
+        return nil
     }
     /// The hooks report this session, so permissions can be answered here.
     var hooked: Bool

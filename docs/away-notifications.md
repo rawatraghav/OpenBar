@@ -78,9 +78,10 @@ program read a bot's messages at a time.
   you come back to the computer the card says "Paused while you're at the
   computer". When the turn ends, the card makes way for the message about the
   end.
-- The end of a turn rings: finished (with the session's last reply),
-  stopped on an error, or stopped at a plan's limit. Reply to it to send the
-  next prompt.
+- The end of a turn rings: finished (with the reply the turn ended on, or
+  none when the turn said nothing of its own, such as one that only ran a
+  command), stopped on an error, or stopped at a plan's limit. Reply to it
+  to send the next prompt.
 
 Once a request is answered its message ends with a short mark ("✓ Allowed",
 "✕ Denied", "✓ Ada") and loses its buttons. Answered on the computer, it says
@@ -101,7 +102,10 @@ answer the new one.
   background choice; on Windows and Linux with the agent's defaults.
 - `/stop`, written in a session's thread, stops that session's turn, as Escape
   would: Claude Code in a terminal the island can stop. Other agents answer
-  that Openbar can't stop them from here.
+  that Openbar can't stop them from here. Stopped before Claude wrote
+  anything, Claude Code puts the prompt back in its input; Openbar clears it,
+  so the next message goes in alone, and the turn ends without a finished
+  message.
 - `/help` says all this in the chat.
 
 A typed message goes into the session like one typed in the island. A reply
@@ -145,8 +149,8 @@ thread, the next message about that session starts a new one.
 ### Pictures
 
 - When a turn ends, its pictures follow the message about the end: image
-  files the session's last reply names, and image files a shell command of
-  that turn made (Bash, Codex's commands, PowerShell). PNG, JPEG, GIF and
+  files the reply the turn ended on names, and image files a shell command
+  of that turn made (Bash, Codex's commands, PowerShell). PNG, JPEG, GIF and
   WebP, up to four a turn and 10 MB each; several come as an album. They need
   **Show previews** on, as the reply quoted in that message does, and with
   **Don't send code** on no pictures go.
