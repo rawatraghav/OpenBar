@@ -354,7 +354,8 @@ final class ClaudeSessionEngine {
     func unansweredPrompt(of id: String) -> String? {
         guard let entry = activity[id], entry.turnOpen, !entry.answered, !entry.registryOnly else { return nil }
         let since = entry.turnStarted ?? .distantPast
-        return entry.chat.last { $0.role == .user && $0.at >= since }?.text ?? ""
+        // Every prompt of the turn goes back, one under the other.
+        return entry.chat.filter { $0.role == .user && $0.at >= since }.map(\.text).joined(separator: "\n")
     }
 
     /// The ask with this id the session holds, first or behind it (#269).
@@ -643,6 +644,8 @@ final class ClaudeSessionEngine {
             if auto, before > 0 { known.compactAt = before }
             known.compactedAt = max(known.compactedAt ?? at, at)
             entry.context = known
+            // A /compact turn did its work.
+            answer(at: at, in: &entry)
         case .permissionMode(let mode, let date): Self.setMode(mode, at: date, in: &entry)
         case .limitReached(let stop):
             // A stop read late never replaces a newer one.
@@ -803,8 +806,10 @@ final class ClaudeSessionEngine {
     }
 
     private func end(at date: Date, completed: Bool, in entry: inout Activity) {
-        // An older line read late cannot end a turn that began after it.
-        if let started = entry.turnStarted, entry.turnOpen, date < started { return }
+        // An older line read late cannot end a turn that began after it, nor
+        // undo how one that began after it ended: Claude Code rewrites the
+        // transcript, and the turns before are read again.
+        if let started = entry.turnStarted, date < started { return }
         entry.turnOpen = false
         entry.turnEnded = date
         entry.completed = completed

@@ -216,6 +216,12 @@ enum ClaudeSessionEngineTests {
                      "so no notice says it finished")
         suite.expect(cutEnd.sessions.first?.lastText == "Added two tests.", "the words before stay the turn before's")
         suite.expect(cut.unansweredPrompt(of: "s1") == nil, "and no prompt waits")
+        // The rewritten transcript read again after that, in the same pass.
+        cut.ingest(sessionID: "s1", facts: [.text("Added two tests.", at: at(2), endsTurn: true),
+                                            .turnEnded(at(3), completed: true)], now: at(21))
+        let reread = cut.snapshot(now: at(22))
+        suite.expect(reread.sessions.first?.turnCompleted == false && reread.sessions.first?.turnEndedAt == at(20),
+                     "the turn before's end, read again, doesn't finish the stopped turn: \(String(describing: reread.sessions.first?.turnEndedAt))")
 
         let ranTool = ClaudeSessionEngine()
         ranTool.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
@@ -240,6 +246,40 @@ enum ClaudeSessionEngineTests {
         suite.expect(caughtUp.sessions.first?.phase == .finished
                      && caughtUp.events.contains { if case .finished = $0 { return true }; return false },
                      "an answer read in the same pass as the idle registry still finishes the turn")
+
+        // Two prompts the model hasn't answered both go back, one under the other.
+        let twice = ClaudeSessionEngine(policy: ClaudeContentPolicy(previews: true))
+        twice.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        twice.ingest(sessionID: "s1", facts: [.turnBegan(at(1)), .prompt("Run the suite", at: at(1)),
+                                              .prompt("and the linter", at: at(2))], now: at(2))
+        suite.expect(twice.unansweredPrompt(of: "s1") == "Run the suite\nand the linter", "every prompt of the turn")
+
+        // A /compact turn did its work: it finishes.
+        let compact = ClaudeSessionEngine()
+        compact.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        compact.ingest(hook: hook(.promptSubmitted, 1), now: at(1))
+        compact.ingest(sessionID: "s1", facts: [.compacted(at: at(3), before: 200_000, after: 20_000, auto: false)], now: at(3))
+        _ = compact.snapshot(now: at(4))
+        compact.ingest(records: [record(status: .idle, changed: 5)], now: at(5))
+        suite.expect(compact.snapshot(now: at(6)).sessions.first?.turnCompleted == true, "a compaction answers its turn")
+
+        // A turn that only ran tools ends on no words of its own.
+        let quiet = ClaudeSessionEngine(policy: ClaudeContentPolicy(previews: true))
+        quiet.ingest(records: [record(status: .busy, changed: 0)], now: at(0))
+        quiet.ingest(sessionID: "s1", facts: [.turnBegan(at(1)), .text("Added two tests.", at: at(2), endsTurn: true),
+                                              .turnEnded(at(3), completed: true)], now: at(3))
+        quiet.ingest(hook: hook(.promptSubmitted, 10), now: at(10))
+        quiet.ingest(hook: hook(.toolStarted(tool("t1", 11, "Read", summary: nil)), 11), now: at(11))
+        quiet.ingest(hook: hook(.stopped(lastText: nil), 12), now: at(12))
+        let quietEnd = quiet.snapshot(now: at(13)).sessions.first
+        suite.expect(quietEnd?.lastText == "Added two tests." && quietEnd?.turnText == nil,
+                     "its last words are the turn before's, not its answer")
+        quiet.ingest(hook: hook(.promptSubmitted, 20), now: at(20))
+        quiet.ingest(hook: hook(.stopped(lastText: "Fixed the import order."), 22), now: at(22))
+        suite.expect(quiet.snapshot(now: at(23)).sessions.first?.turnText == "Fixed the import order.",
+                     "words the Stop hook names before the transcript are the turn's own")
+        quiet.ingest(sessionID: "s1", facts: [.text("Fixed the import order.", at: at(21), endsTurn: true)], now: at(24))
+        suite.expect(quiet.snapshot(now: at(25)).sessions.first?.turnText == "Fixed the import order.", "and once read too")
 
         let registryOnly = ClaudeSessionEngine()
         registryOnly.ingest(records: [record(status: .busy, changed: 0)], now: at(0))

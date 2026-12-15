@@ -1279,6 +1279,9 @@ final class ClaudeSessionService: ObservableObject {
                 return done(refusal)
             }
             let restored = engine.unansweredPrompt(of: id)
+            // Where its transcript ends now: what Claude Code writes after the stop tells how it took it.
+            let transcript = transcripts[id]
+            let written = transcript.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? UInt64 } ?? 0
             actions.async { [self] in
                 // A dialog may have opened since the island last looked: Escape would answer it.
                 let now = ClaudeSessionRegistryReader.read(folders).first { $0.pid == session.pid }
@@ -1288,7 +1291,8 @@ final class ClaudeSessionService: ObservableObject {
                 // Stopped before the model answered, the prompt goes back to the
                 // input: cleared once Claude Code rests, before anything else is
                 // typed there (#309).
-                if let restored, Self.rests(session, folders: folders) {
+                if let restored, Self.rests(session, folders: folders),
+                   !ClaudeSessionStop.interrupted(Self.written(transcript, since: written)) {
                     _ = ClaudeTerminalReply.press([.wait(0.3), .keys(ClaudeSessionStop.clearRestored(restored))], to: session)
                 }
                 queue.async { [self] in
@@ -1305,12 +1309,21 @@ final class ClaudeSessionService: ObservableObject {
     private static func rests(_ session: ClaudeSession, folders: [URL]) -> Bool {
         for _ in 0..<20 {
             let now = ClaudeSessionRegistryReader.read(folders).first { $0.pid == session.pid }
-            guard now?.sessionID == session.id else { return false }
-            // Never into a dialog that opened meanwhile.
-            if now?.status != .busy { return now?.status == .idle || now?.status == .shell }
+            if let rests = ClaudeSessionStop.rests(found: now != nil, sameSession: now?.sessionID == session.id,
+                                                   status: now?.status) {
+                return rests
+            }
             Thread.sleep(forTimeInterval: 0.15)
         }
         return false
+    }
+
+    /// What a transcript gained since it was `since` bytes long, at most 64 KB.
+    private static func written(_ path: String?, since: UInt64) -> String {
+        guard let path, let file = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? file.close() }
+        guard (try? file.seek(toOffset: since)) != nil, let data = try? file.read(upToCount: 64 * 1024) else { return "" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Ends a command the session left running, and what it started (#440).

@@ -793,7 +793,8 @@ fn turn_pictures(session: &Session, home: &str) -> Vec<Picture> {
             }
         }
     };
-    if let Some(text) = session.last_text.as_deref() {
+    // The turn before's words name its own pictures, sent with it.
+    if let Some(text) = session.turn_text() {
         add(text, None);
     }
     if let Some(began) = session.turn_started {
@@ -968,10 +969,13 @@ fn final_words(session: &Session) -> Option<(String, Option<i64>)> {
         .iter()
         .rev()
         .find(|m| m.role == ChatRole::Assistant);
+    // A turn that said nothing of its own has no words: the turn before's
+    // aren't its answer.
+    let own = last.filter(|m| session.turn_started.is_none_or(|began| m.at >= began));
     let text = session
-        .last_text
-        .clone()
-        .or_else(|| last.map(|m| m.text.clone()))?;
+        .turn_text()
+        .map(str::to_owned)
+        .or_else(|| own.map(|m| m.text.clone()))?;
     let entry = last.filter(|m| m.text == text).map(|m| m.id);
     Some((text, entry))
 }
@@ -2804,7 +2808,7 @@ impl Bridge {
                 // them: a moment for it to catch up, so the words written on
                 // the way come first. Tried again until it has, 2 s at most.
                 if mirrors(&state, session)
-                    && session.last_text.is_some()
+                    && session.turn_text().is_some()
                     && last.as_ref().is_some_and(|l| l.1.is_none())
                 {
                     let since = *state.end_waits.entry(id.clone()).or_insert(now);

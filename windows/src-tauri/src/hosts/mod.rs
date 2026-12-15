@@ -658,36 +658,6 @@ fn console_name(key: Key) -> String {
     }
 }
 
-/// Presses one key `times` times in a row (#309): in one write where the
-/// console takes the keys, one by one elsewhere.
-pub fn press_times(pid: u32, located: &Located, key: Key, times: u32) -> Result<(), DeliveryError> {
-    #[cfg(windows)]
-    if takes_keys(&located.host)
-        && !matches!(key, Key::Enter | Key::Interrupt)
-        && matches!(
-            located.host,
-            Host::WindowsTerminal { .. }
-                | Host::Conhost
-                | Host::Alacritty { .. }
-                | Host::Warp { .. }
-        )
-    {
-        return console::run_helper(
-            pid,
-            console::Action::Press {
-                key: console_name(key),
-                times,
-            },
-        )
-        .map(|_| ())
-        .map_err(|_| DeliveryError::Unreachable);
-    }
-    for _ in 0..times {
-        press(pid, located, key)?;
-    }
-    Ok(())
-}
-
 /// Presses each key in turn, stopping at the first that doesn't go.
 pub fn press_all(pid: u32, located: &Located, keys: &[Key]) -> Result<(), DeliveryError> {
     for key in keys {
@@ -713,8 +683,23 @@ pub fn takes_keys(host: &Host) -> bool {
 
 /// Presses one key in the session's terminal.
 pub fn press(pid: u32, located: &Located, key: Key) -> Result<(), DeliveryError> {
+    press_times(pid, located, key, 1)
+}
+
+/// Presses one key `times` times in a row, in one go where the terminal
+/// takes several keys at once: Ctrl-U for each row of a prompt a stop put
+/// back in Claude Code's input (#309).
+pub fn press_times(pid: u32, located: &Located, key: Key, times: u32) -> Result<(), DeliveryError> {
     if !takes_keys(&located.host) {
         return Err(DeliveryError::Unreachable);
+    }
+    let times = times.clamp(1, 200);
+    // Return and Ctrl-C go one at a time.
+    if times > 1 && matches!(key, Key::Enter | Key::Interrupt) {
+        for _ in 0..times {
+            press_times(pid, located, key, 1)?;
+        }
+        return Ok(());
     }
     match (key, &located.host) {
         #[cfg(windows)]
@@ -743,14 +728,14 @@ pub fn press(pid: u32, located: &Located, key: Key) -> Result<(), DeliveryError>
             pid,
             console::Action::Press {
                 key: console_name(key),
-                times: 1,
+                times,
             },
         )
         .map(|_| ())
         .map_err(|_| DeliveryError::Unreachable),
         (_, Host::JetBrains { .. }) => bridge::steps(
             &located.ancestors,
-            vec![serde_json::json!({ "text": key.bytes() })],
+            vec![serde_json::json!({ "text": key.bytes().repeat(times as usize) })],
         )
         .map_err(|_| DeliveryError::Unreachable),
         (Key::Enter, _) => deliver(pid, located, "", &[]),
@@ -767,7 +752,7 @@ pub fn press(pid: u32, located: &Located, key: Key) -> Result<(), DeliveryError>
                 pane,
                 socket,
             },
-        ) => wezterm::keys(*gui_pid, *pane, socket, &key.bytes())
+        ) => wezterm::keys(*gui_pid, *pane, socket, &key.bytes().repeat(times as usize))
             .map_err(|_| DeliveryError::Unreachable),
         (
             Key::Down
@@ -792,7 +777,8 @@ pub fn press(pid: u32, located: &Located, key: Key) -> Result<(), DeliveryError>
                 session,
                 server: *server,
             };
-            zellij::keys(&target, *pane, &key.zellij_name()).map_err(|_| DeliveryError::Unreachable)
+            zellij::keys(&target, *pane, &key.zellij_name(), times)
+                .map_err(|_| DeliveryError::Unreachable)
         }
         (
             Key::Down
@@ -820,6 +806,7 @@ pub fn press(pid: u32, located: &Located, key: Key) -> Result<(), DeliveryError>
                     server: *server,
                 },
                 &key.herdr_name(),
+                times,
             )
             .map_err(|_| DeliveryError::Unreachable)
         }
@@ -833,7 +820,7 @@ pub fn press(pid: u32, located: &Located, key: Key) -> Result<(), DeliveryError>
             | Key::Letter(_)
             | Key::ClearRow,
             Host::Tmux { .. } | Host::Kitty { .. } | Host::Alacritty { .. } | Host::Warp { .. },
-        ) => crate::linux::hosts::keys(pid, located, key),
+        ) => crate::linux::hosts::keys(pid, located, key, times),
         (
             Key::Interrupt,
             Host::Wezterm {

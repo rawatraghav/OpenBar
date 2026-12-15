@@ -903,6 +903,21 @@ impl Session {
     pub fn codex_server(&self) -> bool {
         self.provider == Provider::Codex && self.via.is_none()
     }
+
+    /// The words its last turn said last: `last_text`, unless the chat shows
+    /// them said in a turn before and nothing since, as when the turn only
+    /// ran tools and the Stop hook named no words.
+    pub fn turn_text(&self) -> Option<&str> {
+        let text = self.last_text.as_deref()?;
+        let Some(started) = self.turn_started else {
+            return Some(text);
+        };
+        let mut said = self.chat.iter().filter(|m| m.role == ChatRole::Assistant);
+        if said.clone().any(|m| m.at >= started) {
+            return Some(text);
+        }
+        (!said.any(|m| m.text == text)).then_some(text)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

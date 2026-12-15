@@ -63,14 +63,28 @@ enum ClaudeSessionStopTests {
         let rows = { (prompt: String) in ClaudeSessionStop.clearRestored(prompt).count }
         suite.expect(ClaudeSessionStop.clearRestored("Run the tests").allSatisfy { $0 == .clearRow }, "Ctrl-U alone")
         suite.expect(rows("Run the tests") == 3, "a short prompt: its row and two to spare")
-        suite.expect(rows("Run the whole suite\nthen the linter\nand the build") == 5, "a row a line")
+        suite.expect(rows("Run the whole suite\nthen the linter\nand the build") == 7,
+                     "a row a line, and a press for each line break")
+        suite.expect(rows("fix a\nfix b\nfix c\nfix d") == 9, "four lines: four rows, three breaks, two to spare")
         suite.expect(rows(String(repeating: "a", count: 41)) == 5, "a long line counts its rows 20 wide")
-        suite.expect(rows("one\n\ntwo") == 5, "an empty line is a row too")
+        suite.expect(rows("one\n\ntwo") == 7, "an empty line is a row too")
         suite.expect(rows("") == 40, "words not read: 40 rows")
         suite.expect(rows(String(repeating: "word ", count: 2000)) == 200, "never more than 200 presses")
         suite.expect(ClaudeKey.clearRow.bytes == "\u{15}" && ClaudeKey.clearRow.multiplexerName == "C-u"
                      && ClaudeKey.clearRow.zellijName == "Ctrl u" && ClaudeKey.clearRow.kittyName == "ctrl+u"
                      && ClaudeKey.clearRow.appleScript == "(character id 21)", "Ctrl-U in each terminal's words")
+        suite.expect(ClaudeAlacritty.key(.clearRow) == .clearRow, "Alacritty and Warp press Ctrl-U with Control held")
+
+        let rests = ClaudeSessionStop.rests
+        suite.expect(rests(true, true, .idle) == true && rests(true, true, .shell) == true, "at rest: the input is free")
+        suite.expect(rests(true, true, .busy) == nil, "still busy: wait")
+        suite.expect(rests(false, false, nil) == nil, "a record not read, as one caught mid-rewrite: wait")
+        suite.expect(rests(true, true, .waiting) == false, "a dialog opened: never into it")
+        suite.expect(rests(true, false, .idle) == false, "another session in its place: nothing")
+        suite.expect(rests(true, true, nil) == false, "a status not known: nothing")
+        suite.expect(ClaudeSessionStop.interrupted("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}"),
+                     "an interrupt line after the stop: the prompt didn't go back")
+        suite.expect(!ClaudeSessionStop.interrupted("{\"type\":\"last-prompt\"}"), "nothing written of it: it did")
     }
 
     static func compact(_ suite: TestSuite) {

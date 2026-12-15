@@ -364,18 +364,19 @@ pub fn send(target: &Target, text: &str, images: &[String]) -> Result<(), ()> {
                 .ok_or(())?;
             }
             Step::Wait(ms) => std::thread::sleep(std::time::Duration::from_millis(ms)),
-            Step::Enter => keys(target, "enter")?,
+            Step::Enter => keys(target, "enter", 1)?,
         }
     }
     Ok(())
 }
 
 /// Presses a key in the pane by Herdr's name for it (`down`, `esc`, `2`).
-pub fn keys(target: &Target, name: &str) -> Result<(), ()> {
+pub fn keys(target: &Target, name: &str, times: u32) -> Result<(), ()> {
+    let keys = vec![name; times.max(1) as usize];
     ask(
         target,
         "pane.send_keys",
-        serde_json::json!({ "pane_id": target.pane, "keys": [name] }),
+        serde_json::json!({ "pane_id": target.pane, "keys": keys }),
     )
     .map(|_| ())
     .ok_or(())

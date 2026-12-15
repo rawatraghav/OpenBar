@@ -546,14 +546,15 @@ impl Engine {
             return None;
         }
         let since = entry.turn_started.unwrap_or(DISTANT_PAST);
+        // Every prompt of the turn goes back, one under the other.
         Some(
             entry
                 .chat
                 .iter()
-                .rev()
-                .find(|m| m.role == ChatRole::User && m.at >= since)
-                .map(|m| m.text.clone())
-                .unwrap_or_default(),
+                .filter(|m| m.role == ChatRole::User && m.at >= since)
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
         )
     }
 
@@ -1298,6 +1299,8 @@ fn apply_fact(fact: &TranscriptFact, previews: bool, entry: &mut Activity) {
                 known.compact_at = Some(*before);
             }
             known.compacted_at = Some(known.compacted_at.map_or(*at, |t| t.max(*at)));
+            // A /compact turn did its work.
+            answer(*at, entry);
         }
         TranscriptFact::PermissionMode { mode, at } => set_mode(mode, *at, entry),
         TranscriptFact::LimitReached(stop) => {
@@ -1509,8 +1512,10 @@ fn begin(date: Time, entry: &mut Activity) {
 }
 
 fn end(date: Time, completed: bool, entry: &mut Activity) {
-    // An older line read late cannot end a turn that began after it.
-    if entry.turn_open && entry.turn_started.is_some_and(|started| date < started) {
+    // An older line read late cannot end a turn that began after it, nor
+    // undo how one that began after it ended: Claude Code rewrites the
+    // transcript, and the turns before are read again.
+    if entry.turn_started.is_some_and(|started| date < started) {
         return;
     }
     entry.turn_open = false;
@@ -2089,6 +2094,99 @@ mod tests {
             "the words before stay the turn before's"
         );
         assert_eq!(cut.unanswered_prompt("s1"), None, "and no prompt waits");
+        // The rewritten transcript read again after that, in the same pass.
+        cut.ingest_facts(
+            "s1",
+            &[text("Added two tests.", 2.0), ended(3.0, true)],
+            at(21.0),
+        );
+        let reread = cut.snapshot(at(22.0));
+        assert!(
+            !reread.sessions[0].turn_completed
+                && reread.sessions[0].turn_ended_at == Some(at(20.0)),
+            "the turn before's end, read again, doesn't finish the stopped turn"
+        );
+
+        // Two prompts the model hasn't answered both go back, one under the other.
+        let mut twice = previewing();
+        twice.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        twice.ingest_facts(
+            "s1",
+            &[
+                began(1.0),
+                TranscriptFact::Prompt {
+                    text: "Run the suite".into(),
+                    at: at(1.0),
+                },
+                TranscriptFact::Prompt {
+                    text: "and the linter".into(),
+                    at: at(2.0),
+                },
+            ],
+            at(2.0),
+        );
+        assert_eq!(
+            twice.unanswered_prompt("s1").as_deref(),
+            Some("Run the suite\nand the linter"),
+            "every prompt of the turn"
+        );
+
+        // A /compact turn did its work: it finishes.
+        let mut compact = Engine::default();
+        compact.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        compact.ingest_hook(hook(HookEvent::PromptSubmitted, 1.0), at(1.0));
+        compact.ingest_facts(
+            "s1",
+            &[TranscriptFact::Compacted {
+                at: at(3.0),
+                before: 200_000,
+                after: 20_000,
+                auto: false,
+            }],
+            at(3.0),
+        );
+        compact.snapshot(at(4.0));
+        compact.ingest_records(vec![record(IDLE, 5.0)], at(5.0));
+        assert!(
+            compact.snapshot(at(6.0)).sessions[0].turn_completed,
+            "a compaction answers its turn"
+        );
+
+        // A turn that only ran tools ends on no words of its own.
+        let mut quiet = previewing();
+        quiet.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
+        quiet.ingest_facts(
+            "s1",
+            &[began(1.0), text("Added two tests.", 2.0), ended(3.0, true)],
+            at(3.0),
+        );
+        quiet.ingest_hook(hook(HookEvent::PromptSubmitted, 10.0), at(10.0));
+        quiet.ingest_hook(
+            hook(HookEvent::ToolStarted(tool("t1", 11.0, "Read", None)), 11.0),
+            at(11.0),
+        );
+        quiet.ingest_hook(hook(HookEvent::Stopped { last_text: None }, 12.0), at(12.0));
+        let quiet_end = quiet.snapshot(at(13.0)).sessions[0].clone();
+        assert!(
+            quiet_end.last_text.as_deref() == Some("Added two tests.")
+                && quiet_end.turn_text().is_none(),
+            "its last words are the turn before's, not its answer"
+        );
+        quiet.ingest_hook(hook(HookEvent::PromptSubmitted, 20.0), at(20.0));
+        quiet.ingest_hook(
+            hook(
+                HookEvent::Stopped {
+                    last_text: Some("Fixed the import order.".into()),
+                },
+                22.0,
+            ),
+            at(22.0),
+        );
+        assert_eq!(
+            quiet.snapshot(at(23.0)).sessions[0].turn_text(),
+            Some("Fixed the import order."),
+            "words the Stop hook names before the transcript are the turn's own"
+        );
 
         let mut ran = Engine::default();
         ran.ingest_records(vec![record(BUSY, 0.0)], at(0.0));
