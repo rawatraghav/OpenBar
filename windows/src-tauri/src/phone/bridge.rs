@@ -969,14 +969,15 @@ fn final_words(session: &Session) -> Option<(String, Option<i64>)> {
         .iter()
         .rev()
         .find(|m| m.role == ChatRole::Assistant);
-    // A turn that said nothing of its own has no words: the turn before's
-    // aren't its answer.
+    // A Claude Code turn that said nothing of its own has no words: the turn
+    // before's aren't its answer.
     let own = last.filter(|m| session.turn_started.is_none_or(|began| m.at >= began));
     let text = session
         .turn_text()
         .map(str::to_owned)
         .or_else(|| own.map(|m| m.text.clone()))?;
-    let entry = last.filter(|m| m.text == text).map(|m| m.id);
+    // Only this turn's entry: the same words in the turn before's aren't it.
+    let entry = own.filter(|m| m.text == text).map(|m| m.id);
     Some((text, entry))
 }
 
@@ -4792,6 +4793,36 @@ mod tests {
             "{}",
             text(&edits[0])
         );
+    }
+
+    #[test]
+    fn a_turns_last_words_are_only_its_own() {
+        use crate::sessions::models::ChatMessage;
+        let said = |id: i64, text: &str, at: f64| ChatMessage {
+            id,
+            role: ChatRole::Assistant,
+            text: text.into(),
+            images: Vec::new(),
+            at,
+            ends_turn: true,
+        };
+        let mut s = working("s1", "web");
+        s.chat.push(said(1, "All tests pass.", 2.0));
+        s.turn_started = Some(10.0);
+        // The turn only ran a command: the words are the turn before's.
+        s.last_text = Some("All tests pass.".into());
+        s.last_text_at = Some(2.0);
+        assert_eq!(final_words(&s), None, "no words of its own");
+        // The Stop hook names the same words again before the transcript has them.
+        s.last_text_at = Some(12.0);
+        assert_eq!(
+            final_words(&s),
+            Some(("All tests pass.".into(), None)),
+            "its own words, not the turn before's entry"
+        );
+        // Then the transcript catches up.
+        s.chat.push(said(2, "All tests pass.", 11.0));
+        assert_eq!(final_words(&s), Some(("All tests pass.".into(), Some(2))));
     }
 
     #[test]

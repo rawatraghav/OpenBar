@@ -1192,13 +1192,14 @@ final class TelegramBridge: ObservableObject {
 
     /// The words a session's turn ended on. The Stop hook tells them before
     /// the transcript is read, so the last text leads; its chat entry is
-    /// named when the chat has caught up. None for a turn that said nothing
-    /// of its own: the turn before's words aren't its answer.
+    /// named when the chat has caught up. None for a Claude Code turn that
+    /// said nothing of its own: the turn before's words aren't its answer.
     private static func finalWords(_ session: ClaudeSession) -> (text: String, entry: Int?)? {
         let last = session.chat.last(where: { $0.role == .assistant })
         let ownLast = last.flatMap { $0.at >= session.turnStarted ?? .distantPast ? $0 : nil }
         guard let text = session.turnText ?? ownLast?.text else { return nil }
-        return (text, last?.text == text ? last?.id : nil)
+        // Only this turn's entry: the same words in the turn before's aren't it.
+        return (text, ownLast?.text == text ? ownLast?.id : nil)
     }
 
     /// Whether what a session writes goes to its thread now.

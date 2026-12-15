@@ -78,9 +78,9 @@ program read a bot's messages at a time.
   you come back to the computer the card says "Paused while you're at the
   computer". When the turn ends, the card makes way for the message about the
   end.
-- The end of a turn rings: finished (with the reply the turn ended on, or
-  none when the turn said nothing of its own, such as one that only ran a
-  command), stopped on an error, or stopped at a plan's limit. Reply to it
+- The end of a turn rings: finished (with the reply the turn ended on; for
+  Claude Code none when the turn said nothing of its own, such as one that
+  only ran a command), stopped on an error, or stopped at a plan's limit. Reply to it
   to send the next prompt.
 
 Once a request is answered its message ends with a short mark ("✓ Allowed",

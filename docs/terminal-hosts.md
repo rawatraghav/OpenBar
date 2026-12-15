@@ -629,7 +629,7 @@ compacted without finding its terminal.
   answer it, which is Deny's job. Where it can't be shown, a working Claude
   Code session says "Stop it in its terminal". The row then says "Stopped by
   you" until its next turn.
-- **A turn stopped before Claude wrote anything** leaves no line in the
+- **A turn stopped before Claude wrote anything** leaves no answer in the
   transcript, and Claude Code puts its prompt back in the input. Openbar counts
   such a turn as stopped, not finished, and clears the prompt once the
   registry shows the session at rest, waiting up to 3 s for it and clearing
