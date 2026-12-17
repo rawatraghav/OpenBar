@@ -455,6 +455,12 @@ final class AgentUsageService: ObservableObject {
                 if read(path, provider: cursor.provider) { changed = true }
                 continue
             }
+            if cursor.provider == .grok {
+                // A session folder changes in place: its files' times tell.
+                if let modified = AgentGrokReader.modified(path), modified <= cursor.modified { continue }
+                if read(path, provider: cursor.provider) { changed = true }
+                continue
+            }
             var info = stat()
             let exists = stat(path, &info) == 0
             guard !exists || UInt64(max(0, info.st_size)) != cursor.offset
@@ -564,7 +570,14 @@ final class AgentUsageService: ObservableObject {
                 if read(file.path, provider: file.provider) { changed = true }
             }
         } else {
-            for path in Set(paths) where AgentLogReader.isLog(path) {
+            for path in Set(paths) {
+                // A Grok session is read as a folder, whichever of its files changed.
+                if let root = watchedRoots.first(where: { $0.provider == .grok && path.hasPrefix($0.url.path + "/") }) {
+                    if let session = AgentGrokReader.session(ofChanged: path, under: root.url),
+                       read(session, provider: .grok) { changed = true }
+                    continue
+                }
+                guard AgentLogReader.isLog(path) else { continue }
                 let actualPath = path.hasSuffix("-wal") ? String(path.dropLast(4)) : path
                 guard let root = watchedRoots.first(where: { $0.accepts(actualPath) }) else { continue }
                 if read(actualPath, provider: root.provider) { changed = true }
