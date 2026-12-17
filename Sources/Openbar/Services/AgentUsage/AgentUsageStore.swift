@@ -172,7 +172,11 @@ final class AgentUsageStore {
                 if record.provider.reportsCost {
                     let newCost: Double?
                     let isReported: Bool
-                    if record.reportedCost {
+                    if record.provider == .grok {
+                        // Each read states the whole turn: the latest one decides.
+                        newCost = record.reportedCost ? record.cost : nil
+                        isReported = record.reportedCost
+                    } else if record.reportedCost {
                         newCost = record.cost
                         isReported = true
                     } else if old.reportedCost {
@@ -208,7 +212,10 @@ final class AgentUsageStore {
             let priced = AgentPricing.cost(combined, model: old.model)
             let newCost: Double?
             let isReported: Bool
-            if record.provider.reportsCost {
+            if record.provider == .grok {
+                newCost = record.reportedCost ? record.cost : nil
+                isReported = record.reportedCost
+            } else if record.provider.reportsCost {
                 if record.reportedCost {
                     newCost = record.cost
                     isReported = true
@@ -265,6 +272,11 @@ final class AgentUsageStore {
         for position in records.indices {
             guard !records[position].reportedCost else { continue }
             let priced = AgentPricing.cost(billables[position], model: records[position].model)
+            // A Grok turn without a reported cost stays unreported.
+            if records[position].provider == .grok {
+                records[position].savings = priced.savings
+                continue
+            }
             // A zero OpenCode recorded for a model the list still does not
             // know stays that reply's cost.
             let recordedZero = records[position].provider == .opencode && records[position].cost == 0

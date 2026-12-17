@@ -276,7 +276,13 @@ impl Store {
             if merged == old.tokens {
                 // OpenCode can name what a reply cost only after its tokens.
                 if record.provider.reports_cost() {
-                    let (cost, reported) = if record.reported_cost {
+                    let (cost, reported) = if record.provider == Provider::Grok {
+                        // Each read states the whole turn: the latest one decides.
+                        (
+                            record.cost.filter(|_| record.reported_cost),
+                            record.reported_cost,
+                        )
+                    } else if record.reported_cost {
                         (record.cost, true)
                     } else if old.reported_cost {
                         (old.cost, true)
@@ -313,7 +319,12 @@ impl Store {
             combined.domestic |= billable.domestic;
             combined.aggregate |= billable.aggregate;
             let priced = pricing::cost(&combined, &old.model);
-            let (cost, reported) = if record.provider.reports_cost() {
+            let (cost, reported) = if record.provider == Provider::Grok {
+                (
+                    record.cost.filter(|_| record.reported_cost),
+                    record.reported_cost,
+                )
+            } else if record.provider.reports_cost() {
                 if record.reported_cost {
                     (record.cost, true)
                 } else if old.reported_cost {
@@ -376,6 +387,11 @@ impl Store {
                 continue;
             }
             let priced = pricing::cost(&self.billables[at], &record.model);
+            // A Grok turn without a reported cost stays unreported.
+            if record.provider == Provider::Grok {
+                record.savings = priced.1;
+                continue;
+            }
             let recorded_zero = record.provider == Provider::Opencode && record.cost == Some(0.0);
             record.cost = priced.0.or(if recorded_zero { Some(0.0) } else { None });
             record.savings = priced.1;

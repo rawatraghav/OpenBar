@@ -135,8 +135,8 @@ fn usage(turn: &Value, state: &LogState, session_model: &str, now: Time) -> Opti
         ..Default::default()
     };
     let priced = pricing::cost(&billable, model);
-    // A cost Grok reported is the one that counts. Without one the turn stays
-    // unreported unless the price list knows the model.
+    // Only a cost Grok reported counts: a turn without a complete one stays
+    // unreported, whatever the price list knows about the model.
     let record = Record {
         provider: Provider::Grok,
         date,
@@ -145,7 +145,7 @@ fn usage(turn: &Value, state: &LogState, session_model: &str, now: Time) -> Opti
         session: state.session.clone(),
         requests: parse::int(turn.get("modelCalls")).max(1),
         tokens,
-        cost: reported.or(priced.0),
+        cost: reported,
         savings: priced.1,
         reported_cost: reported.is_some(),
     };
@@ -575,6 +575,72 @@ mod tests {
         // Asked again, nothing counts twice.
         store.apply(entries, "grok", Provider::Grok, true, None, 1.0, 1.0);
         assert_eq!(store.records.len(), 5);
+    }
+
+    #[test]
+    fn a_model_the_list_knows_is_not_priced_without_a_reported_cost() {
+        let text = String::from_utf8(fixture("synthetic-grok-usage-unreported-costs.json"))
+            .unwrap()
+            .replace("grok-4.7-build", "gpt-5");
+        let billable = Billable {
+            tokens: Tokens {
+                input: 600,
+                output: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(pricing::cost(&billable, "gpt-5").0.is_some());
+        let mut state = LogState::default();
+        let entries = parse(text.as_bytes(), &mut state, 1_790_000_000.0);
+        let mut store = super::super::store::Store::default();
+        store.apply(entries, "grok", Provider::Grok, true, None, 1.0, 1.0);
+        assert_eq!(store.records.iter().filter(|r| r.cost.is_none()).count(), 4);
+        store.reprice();
+        assert_eq!(store.records.iter().filter(|r| r.cost.is_none()).count(), 4);
+    }
+
+    /// One read of the first turn of a fixture, changed by `change`.
+    fn turn_read(change: impl FnOnce(&mut Value)) -> Vec<Entry> {
+        let mut turn = json("grok-usage-one-turn.json")["turns"][0].clone();
+        change(&mut turn);
+        let text = serde_json::json!({"sessionId": "late", "turns": [turn]}).to_string();
+        parse(text.as_bytes(), &mut LogState::default(), 1_790_000_000.0)
+    }
+
+    #[test]
+    fn a_later_read_of_a_turn_decides_its_cost() {
+        let apply = |store: &mut super::super::store::Store, entries: Vec<Entry>| {
+            store.apply(entries, "late", Provider::Grok, true, None, 1.0, 1.0);
+        };
+        let complete = || turn_read(|_| {});
+        let partial = || turn_read(|t| t["costIsPartial"] = true.into());
+
+        let mut store = super::super::store::Store::default();
+        apply(&mut store, complete());
+        assert!(store.records[0].reported_cost && store.records[0].cost.is_some());
+        let before = store.records[0].tokens.output;
+
+        // The turn grew and its cost is now only partly known: the older,
+        // lower cost must not stay.
+        let grown = turn_read(|t| {
+            t["costIsPartial"] = true.into();
+            t["outputTokens"] = (t["outputTokens"].as_i64().unwrap() + 50).into();
+        });
+        apply(&mut store, grown);
+        assert_eq!(store.records.len(), 1);
+        assert_eq!(store.records[0].tokens.output, before + 50);
+        assert!(store.records[0].cost.is_none() && !store.records[0].reported_cost);
+
+        let mut same = super::super::store::Store::default();
+        apply(&mut same, complete());
+        apply(&mut same, partial());
+        assert!(same.records[0].cost.is_none() && !same.records[0].reported_cost);
+
+        let mut healed = super::super::store::Store::default();
+        apply(&mut healed, partial());
+        apply(&mut healed, complete());
+        assert!(healed.records[0].reported_cost && healed.records[0].cost.is_some());
     }
 
     fn temporary(name: &str) -> PathBuf {

@@ -71,11 +71,11 @@ struct GrokReader: AgentHarnessReader {
             ?? (turn["modelUsage"] as? [String: Any])?.keys.sorted().first ?? sessionModel)
         let billable = AgentBillable(tokens: tokens)
         let priced = AgentPricing.cost(billable, model: model)
-        // A cost Grok reported is the one that counts. Without one the turn
-        // stays unreported unless the price list knows the model.
+        // Only a cost Grok reported counts: a turn without a complete one stays
+        // unreported, whatever the price list knows about the model.
         let record = AgentUsageRecord(provider: .grok, date: date, model: model, project: project, session: session,
                                       requests: max(1, AgentLogParser.int(turn["modelCalls"])), tokens: tokens,
-                                      cost: reported ?? priced.cost, savings: priced.savings,
+                                      cost: reported, savings: priced.savings,
                                       reportedCost: reported != nil)
         return .usage(key: "grok:\(session):\(number)", record: record, billable: billable)
     }

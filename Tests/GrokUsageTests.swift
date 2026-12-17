@@ -11,6 +11,7 @@ enum GrokUsageTests {
     static func run(_ suite: TestSuite) {
         mapping(suite)
         unreportedCosts(suite)
+        laterRead(suite)
         storing(suite)
         askingTheCLI(suite)
         discovery(suite)
@@ -127,6 +128,22 @@ enum GrokUsageTests {
                             && store.records.first?.cost.map({ abs($0 - 0.01) < 1e-9 }) == true,
                          "a new price list leaves a reported cost alone and a missing one missing")
 
+            // A model the price list does know is not priced for a turn without
+            // a reported cost: only what Grok reported is shown.
+            let known = String(decoding: fixture("synthetic-grok-usage-unreported-costs.json"), as: UTF8.self)
+                .replacingOccurrences(of: "grok-4.7-build", with: "gpt-5")
+            var knownState = AgentLogState()
+            let knownEntries = GrokReader().parse(Data(known.utf8), state: &knownState, now: now)
+            let pricedElsewhere = AgentPricing.cost(AgentBillable(tokens: AgentTokens(input: 600, output: 100)), model: "gpt-5")
+            suite.expect(pricedElsewhere.cost != nil, "the price list knows the model these turns now name")
+            let knownStore = AgentUsageStore()
+            knownStore.apply(knownEntries, file: "grok", provider: .grok, tracksTurns: true, modified: now, now: now)
+            suite.expect(knownStore.records.filter { $0.cost == nil }.count == 4,
+                         "a turn without a reported cost stays unreported when the list could price it")
+            knownStore.reprice()
+            suite.expect(knownStore.records.filter { $0.cost == nil }.count == 4,
+                         "a new price list does not price it either")
+
             // Read again, as it is when the CLI is asked about a session again.
             store.apply(entries, file: "grok", provider: .grok, tracksTurns: true, modified: now, now: now)
             suite.expect(store.records.count == 5, "asking again counts nothing twice")
@@ -135,6 +152,55 @@ enum GrokUsageTests {
             let total = summary.usage(.month).total
             suite.expect(total.unpriced == 4 && abs(total.cost - 0.01) < 1e-9 && total.tokens.output == 1500,
                          "the summary counts four unpriced turns, a cost of one cent, and every token")
+        }
+    }
+
+    /// The entries for one session reading, from a changed copy of a fixture.
+    private static func entries(_ name: String, changing change: (inout [String: Any]) -> Void) -> [AgentLogEntry] {
+        var turn = (json(name)["turns"] as? [[String: Any]])?.first ?? [:]
+        change(&turn)
+        let object: [String: Any] = ["sessionId": "late", "turns": [turn]]
+        var state = AgentLogState()
+        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+        return GrokReader().parse(data, state: &state, now: now)
+    }
+
+    private static func laterRead(_ suite: TestSuite) {
+        suite.run("grok a later read of a turn decides its cost") {
+            let store = AgentUsageStore()
+            let complete = entries("grok-usage-one-turn.json") { _ in }
+            store.apply(complete, file: "late", provider: .grok, tracksTurns: true, modified: now, now: now)
+            suite.expect(store.records.count == 1 && store.records[0].reportedCost && store.records[0].cost != nil,
+                         "a turn read with a complete cost shows it")
+            let before = store.records[0].tokens.output
+
+            // The turn grew and its cost is now only partly known: the older,
+            // lower cost must not stay.
+            let partial = entries("grok-usage-one-turn.json") {
+                $0["costIsPartial"] = true
+                $0["outputTokens"] = (($0["outputTokens"] as? Int) ?? 0) + 50
+                $0["totalTokens"] = (($0["totalTokens"] as? Int) ?? 0) + 50
+            }
+            store.apply(partial, file: "late", provider: .grok, tracksTurns: true, modified: now, now: now)
+            suite.expect(store.records.count == 1 && store.records[0].tokens.output == before + 50,
+                         "the grown turn counts its new tokens once")
+            suite.expect(store.records[0].cost == nil && !store.records[0].reportedCost,
+                         "a partial cost read later makes the turn unreported")
+
+            // Same tokens, cost partial: also unreported.
+            let again = AgentUsageStore()
+            again.apply(complete, file: "late", provider: .grok, tracksTurns: true, modified: now, now: now)
+            let same = entries("grok-usage-one-turn.json") { $0["costIsPartial"] = true }
+            again.apply(same, file: "late", provider: .grok, tracksTurns: true, modified: now, now: now)
+            suite.expect(again.records[0].cost == nil && !again.records[0].reportedCost,
+                         "so is a read with the same tokens and a partial cost")
+
+            // And a complete cost read after a missing one is taken.
+            let healed = AgentUsageStore()
+            healed.apply(same, file: "late", provider: .grok, tracksTurns: true, modified: now, now: now)
+            healed.apply(complete, file: "late", provider: .grok, tracksTurns: true, modified: now, now: now)
+            suite.expect(healed.records[0].reportedCost && healed.records[0].cost != nil,
+                         "a complete cost read later is shown")
         }
     }
 
