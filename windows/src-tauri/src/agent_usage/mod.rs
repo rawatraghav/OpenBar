@@ -3,7 +3,8 @@
 
 //! The AI Agents section's usage service (AgentUsageService.swift; spec 03).
 //! One background thread reads Claude Code, Codex, OpenCode and GitHub
-//! Copilot logs incrementally, asks the vendor CLIs for plan limits, and
+//! Copilot logs incrementally, asks Grok's CLI for what its sessions used,
+//! asks the vendor CLIs for plan limits, and
 //! emits `agents://snapshot` on change and `agents://event` for notices.
 //! Everything is local; the only network use is the daily price list.
 
@@ -62,6 +63,7 @@ pub(crate) fn agent_executable(name: &str) -> Option<std::path::PathBuf> {
 }
 mod codex;
 mod files;
+mod grok;
 mod model;
 // The database and network reads are Windows-only; their pure parts are tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -734,7 +736,7 @@ impl Service {
         let cursors = self
             .cursors
             .values_mut()
-            .filter(|c| c.provider != Provider::Opencode && !c.restarted)
+            .filter(|c| c.provider.saves_progress() && !c.restarted)
             .filter_map(Cursor::saved)
             .collect();
         let _ = archive::save(
@@ -756,10 +758,15 @@ impl Service {
         for (path, provider) in files::discover(&self.roots, now - HORIZON) {
             let known = self.cursors.get(&path);
             let changed = known.is_none_or(|c| {
-                all || std::fs::metadata(&path).is_ok_and(|m| {
-                    files::modified(&m) != c.modified
-                        || (provider != Provider::Opencode && m.len() != c.offset)
-                })
+                all || if provider == Provider::Grok {
+                    // A session folder changes in place: its files' times tell.
+                    grok::modified(Path::new(&path)).is_some_and(|m| m > c.modified)
+                } else {
+                    std::fs::metadata(&path).is_ok_and(|m| {
+                        files::modified(&m) != c.modified
+                            || (provider != Provider::Opencode && m.len() != c.offset)
+                    })
+                }
             });
             if changed {
                 self.read(&path, provider, now);
@@ -810,6 +817,20 @@ impl Service {
                 };
                 lines.push((entries, c.state.parent_session.is_empty(), file));
             });
+        } else if provider == Provider::Grok {
+            let file = path.to_string();
+            grok::read_appended(
+                &mut cursor,
+                now,
+                &grok::executable,
+                &grok::run,
+                &mut |state, line| {
+                    let entries = parse::parse(provider, line, state, now);
+                    if !entries.is_empty() {
+                        lines.push((entries, true, file.clone()));
+                    }
+                },
+            );
         } else {
             let copilot = provider == Provider::Copilot;
             let keep = move |line: &[u8]| {
@@ -1693,12 +1714,12 @@ mod tests {
     #[test]
     fn settings_follow_the_prefs_and_keep_one_provider() {
         let s = settings(
-            &json!({"island": {"agentsClaude": false, "agentsCodex": false, "agentsOpenCode": false, "agentsCopilot": false, "agentsLimitAlert": false, "agentsReadout": "limit", "agentsDailyBudget": 25, "agentsFinishMinimum": 99999}}),
+            &json!({"island": {"agentsClaude": false, "agentsCodex": false, "agentsOpenCode": false, "agentsCopilot": false, "agentsGrok": false, "agentsLimitAlert": false, "agentsReadout": "limit", "agentsDailyBudget": 25, "agentsFinishMinimum": 99999}}),
         );
         assert!(s.enabled);
         assert_eq!(
             s.providers.len(),
-            4,
+            5,
             "the last provider can't be switched off"
         );
         assert_eq!(s.limit_threshold, None);
@@ -1731,7 +1752,7 @@ mod tests {
         assert!(!hidden.enabled, "nor with Sessions hidden");
         let both = settings(&json!({}));
         assert!(both.enabled && both.section && !both.limits_only);
-        assert_eq!(both.providers.len(), 4);
+        assert_eq!(both.providers.len(), 5);
         // The phone's /usage says which it is when it has nothing to show.
         assert!(reads_limits(&json!({})));
         assert!(reads_limits(
