@@ -21,6 +21,15 @@ pub(crate) use pricing::display_name as model_display_name;
 /// `cursor-agent`) is, for New session: the PATH, then where npm-style
 /// installers and the agents' own put it.
 pub(crate) fn agent_executable(name: &str) -> Option<std::path::PathBuf> {
+    // Other tools install a `grok` too (the npm @vibe-kit/grok-cli), which
+    // knows neither `grok usage` nor Grok's hooks: xAI's own comes first.
+    if name == "grok"
+        && let Some(own) = files::home()
+            .map(|h| grok::own_executable(&h))
+            .filter(|p| p.is_file())
+    {
+        return Some(own);
+    }
     let exts = cli::extensions();
     let mut candidates = cli::in_dirs(&cli::search_path(), name, &exts);
     candidates.extend(cli::in_dirs(&cli::tool_dirs(), name, &exts));

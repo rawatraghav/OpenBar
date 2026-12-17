@@ -26,10 +26,11 @@ Path abbreviations used in `file:line` refs:
 ## 0. Executive summary
 
 * There are five providers: `claude`, `codex`, `opencode`, `copilot` and `grok` (`AU/AgentUsageModels.swift:8-33`). Their display names are "Claude", "Codex", "OpenCode", "GitHub Copilot" and "Grok". Copilot and Grok never report plan limits (`reportsLimits`, `:32`). Grok's usage comes from `grok usage <session-id>`, run when a session folder under `~/.grok/sessions` changed (`AgentGrokReader.swift`, `agent_usage/grok.rs`); its cost is the one the CLI reports, or none.
-* **Everything is local, read-only file parsing**, with three exceptions:
+* **Everything is local, read-only file parsing**, with four exceptions:
   1. **Claude account limits.** The app spawns the user's own `claude` CLI in headless stream-json mode and sends a `get_usage` control request (§2.2). The app never touches tokens or the Keychain.
   2. **Codex account limits and banked resets.** The app spawns `codex app-server` and speaks JSON-RPC: `account/read`, `account/rateLimits/read` and `account/rateLimitResetCredit/consume` (§3.3). Again no credential is read by the app.
   3. **Price list.** The app does one HTTPS GET per day of a JSON file on GitHub (§6).
+  4. **Grok usage.** The app runs the user's own `grok usage <session-id>` (xAI's own `~/.grok/bin/grok` first) for a session folder whose `summary.json` or `updates.jsonl` changed, at most every 10 s per session, with only the environment it needs to find its folder.
 * **The Mac build reads no credentials and makes no Keychain calls** in this section. All auth is delegated to the vendor CLIs, which find their own sign-in. On Windows that means **Windows Credential Manager does not need to be touched**: `claude.exe` and `codex` resolve their own credentials. On Windows Claude Code keeps OAuth credentials in `%USERPROFILE%\.claude\.credentials.json` (needs verification), and Codex keeps them in `%USERPROFILE%\.codex\auth.json` or the OS keyring, depending on its `cli_auth_credentials_store` config (needs verification).
 * **Costs are "API value".** Tokens are priced at public API list prices. This is not what the user pays on a plan (`STR` `valueNote`).
 * History covers 91 days (13 weeks) (`AU/AgentUsageSummary.swift:85`). Counters persist in a binary archive so a relaunch only reads newly appended bytes (§7).
@@ -42,7 +43,7 @@ The main service is `AgentUsageService` (`AU/AgentUsageService.swift`). It is a 
 
 ### 1.1 On/off gating
 * The section is enabled when the island is enabled, the feature is available, `notchAgentsEnabled == true`, and the island's module list contains `.agents` (`NAS:75-84`).
-* The per-provider toggles `notchAgentsClaude`, `notchAgentsCodex`, `notchAgentsOpenCode` and `notchAgentsCopilot` all default to `true` (`NAS:86-99`). Settings refuses to switch off the last remaining provider (`NASet:247-248`).
+* The per-provider toggles `notchAgentsClaude`, `notchAgentsCodex`, `notchAgentsOpenCode`, `notchAgentsCopilot` and `notchAgentsGrok` all default to `true` (`NAS:86-99`). Settings refuses to switch off the last remaining provider (`NASet:247-248`).
 * `syncWithPreferences()` (`AU/AgentUsageService.swift:120-140`):
   * When the enabled provider set changes, the service does a full **stop without keeping progress** and then restarts. A provider that is newly on is read from the start of its logs.
 * `pause()` (`:145-161`) is called while the island is away (display asleep, Mac locked; `NotchLockScreenService.swift:176,184`, `NS:1322`).
@@ -616,7 +617,7 @@ All colors are SwiftUI `Color(red:green:blue:)` in the 0–1 range, sRGB. The is
 * Period menu: "Today / 7 days / 30 days" in the island's top band, beside the camera. It shows while any period-following card is visible (spend, trend, models, projects) and is stored in `notchAgentsPeriod` (`NAV:69-95`).
 * States:
   * Loading (not loaded and no Codex accounts): spinner + "Reading usage…" at 11 pt.
-  * No providers seen: the empty view with `sparkles` and "No usage from Claude Code, Codex, OpenCode or GitHub Copilot yet. It appears here as soon as any of them works on this Mac."
+  * No providers seen: the empty view with `sparkles` and "No usage from Claude Code, Codex, OpenCode, GitHub Copilot or Grok yet. It appears here as soon as any of them works on this Mac."
   * All cards hidden: "Choose what this page shows in Dynamic Island settings."
 
 ### 10.3 Cards
@@ -715,7 +716,7 @@ Registered defaults: `DEF:1479-1497`. Keys: `DEF:870-889`.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `notchAgentsEnabled` | Bool | `false` (migrated to `true` for existing island profiles, `DEF:2044-2054`) | section on |
-| `notchAgentsClaude` / `…Codex` / `…OpenCode` / `…Copilot` | Bool | `true` | read this provider (at least one must stay on) |
+| `notchAgentsClaude` / `…Codex` / `…OpenCode` / `…Copilot` / `…Grok` | Bool | `true` | read this provider (at least one must stay on) |
 | `notchAgentsCodexProfiles` | String (JSON array) | `""` | CODEX_HOME accounts (§3.5) |
 | `notchAgentsCardOrder` | String CSV | `""` | card order |
 | `notchAgentsHiddenCards` | String CSV (sorted) | `""` | hidden cards |
@@ -732,7 +733,7 @@ Registered defaults: `DEF:1479-1497`. Keys: `DEF:870-889`.
 | `notchAgentsPriceUpdates` | Bool | `true` | daily price download |
 
 Settings panel layout (`NASet:42-147`):
-1. Description: "Reads the usage Claude Code, Codex, OpenCode and GitHub Copilot record on this Mac and the plan limits the Claude app saves. Prompts, replies and files are never kept, and your usage never leaves your Mac."
+1. Description: "Reads the usage Claude Code, Codex, OpenCode, GitHub Copilot and Grok record on this Mac and the plan limits the Claude app saves. Prompts, replies and files are never kept, and your usage never leaves your Mac."
 2. Four provider rows. Each has a 26×26 mark tile (tint 14 %, radius 7), the name, a caption "Found on this Mac" / "Not found on this Mac" (the log root exists), and a switch.
 3. Codex accounts editor (when Codex is on, `CAS`):
    * Per account: a name field and the path, with a remove button.
@@ -791,7 +792,7 @@ Path handling: project names are derived from `cwd`. On Windows `cwd` will look 
 8. **`CLAUDE_CONFIG_DIR` / `CODEX_HOME` overrides** are not honoured for log roots on Mac. Only the fixed home paths are read (`AU/AgentUsageStore.swift:475-481`). A Windows user with relocated dirs would see nothing; consider adding them.
 9. **Executable discovery on Windows** (npm `.cmd` shims, Volta, nvm-windows, Scoop `%USERPROFILE%\scoop\shims`, winget). This differs completely from the Mac list. The child env must keep `SystemRoot`, `PATHEXT` and `APPDATA`, or Node/Rust CLIs fail.
 10. **Price list URL** points at the upstream `wrr-studio/OpenBar` repo. Decide whether the Windows port fetches from there (licence and trust) or hosts its own copy. The bundled list will go stale: `updated` is 2026-10-09, and the notes flag promotional prices ending 2026-11-21.
-11. **Model naming from Copilot and OpenCode** (provider prefixes such as `anthropic/claude-…`, dots in versions) relies on the normalizer. Gemini, Grok and other non-Anthropic/OpenAI models are always unpriced, so totals show `≥`.
+11. **Model naming from Copilot and OpenCode** (provider prefixes such as `anthropic/claude-…`, dots in versions) relies on the normalizer. Gemini and other non-Anthropic/OpenAI models are always unpriced, so totals show `≥`. A Grok turn carries the cost Grok reported, or none, never a list price.
 12. **Archive invalidation on every app update** causes a full re-read of 91 days of logs, which can be gigabytes. The Windows port should version its cache by parser version, not build number, to avoid long first loads after updates.
 13. **Vendor marks.** The Mac borrows icons from installed vendor apps at runtime. On Windows, extracting exe icons is possible but has trademark and UX implications. Consider neutral glyphs.
 14. **Time zones and day buckets** use the local calendar and the locale's first weekday. Claude renewals are snapped to UTC hours. Keep that distinction.

@@ -264,18 +264,14 @@ pub fn json_from(output: &[u8]) -> Option<&[u8]> {
 // MARK: Asking the CLI
 
 /// The `grok` command: the one xAI's installer puts in `~/.grok/bin` first,
-/// since other tools install a `grok` too (the npm `@vibe-kit/grok-cli`),
-/// then the PATH and the usual folders.
+/// then the PATH and the usual folders (`agent_executable`).
 pub fn executable() -> Option<PathBuf> {
-    home()
-        .map(|h| own_executable(&h))
-        .filter(|p| p.is_file())
-        .or_else(|| super::agent_executable("grok"))
+    super::agent_executable("grok")
 }
 
-/// Where xAI's installer puts `grok` (`grok_application` in grok-build's
-/// `xai-grok-config/src/paths.rs`).
-fn own_executable(home: &Path) -> PathBuf {
+/// Where xAI's installer puts `grok` (`BIN_DIR` in x.ai/cli/install.sh,
+/// `$BinDir` in install.ps1).
+pub fn own_executable(home: &Path) -> PathBuf {
     let name = if cfg!(windows) { "grok.exe" } else { "grok" };
     home.join(".grok").join("bin").join(name)
 }
@@ -325,18 +321,26 @@ pub fn run(executable: &Path, session: &str) -> Output {
             stdout: vec![],
         };
     };
-    // Read on a thread that hands its bytes over: a process the CLI left
-    // running can hold the pipe open, and waiting for it must not stall the
-    // service.
-    let reader = child.stdout.take().map(|out| {
-        let (send, receive) = std::sync::mpsc::channel();
+    // Read as it arrives: a process the CLI left running can hold the pipe
+    // open after the CLI ended, and what the CLI printed still counts.
+    let collected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (finished, read_all) = std::sync::mpsc::channel::<()>();
+    if let Some(mut out) = child.stdout.take() {
+        let collected = collected.clone();
         std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = out.take(MAXIMUM_OUTPUT as u64).read_to_end(&mut buffer);
-            let _ = send.send(buffer);
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = out.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut buffer) = collected.lock() {
+                    let room = MAXIMUM_OUTPUT.saturating_sub(buffer.len());
+                    buffer.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+            let _ = finished.send(());
         });
-        receive
-    });
+    }
     let deadline = Instant::now() + TIMEOUT;
     let (success, timed_out) = loop {
         match child.try_wait() {
@@ -350,13 +354,17 @@ pub fn run(executable: &Path, session: &str) -> Output {
             Err(_) => break (false, false),
         }
     };
-    // Output still held open by something else counts as no answer in time.
-    let stdout = reader.map(|r| r.recv_timeout(Duration::from_secs(2)).ok());
+    // A moment for the last bytes, without waiting for whoever holds the pipe.
+    let _ = read_all.recv_timeout(Duration::from_millis(500));
+    let stdout = collected
+        .lock()
+        .map(|mut b| std::mem::take(&mut *b))
+        .unwrap_or_default();
     Output {
         success,
-        timed_out: timed_out || matches!(stdout, Some(None)),
+        timed_out,
         started: true,
-        stdout: stdout.flatten().unwrap_or_default(),
+        stdout,
     }
 }
 
@@ -706,15 +714,13 @@ mod tests {
     }
 
     #[test]
-    fn xais_own_grok_comes_first() {
-        let home = temporary("own");
-        let own = own_executable(&home);
+    fn xais_own_grok_is_where_its_installer_puts_it() {
+        let own = own_executable(Path::new("/home/me"));
         assert!(own.ends_with(if cfg!(windows) {
             ".grok/bin/grok.exe"
         } else {
             ".grok/bin/grok"
         }));
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]
@@ -736,13 +742,15 @@ mod tests {
         assert!(unknown.started && !unknown.success && !unknown.timed_out);
         let missing = run(&dir.join("absent"), "s1");
         assert!(!missing.started);
-        // Something the CLI left running holds the pipe: no wait for it.
+        // Something the CLI left running holds the pipe: what the CLI printed
+        // counts, without waiting for it.
         let lingering = dir.join("lingering");
         std::fs::write(&lingering, "#!/bin/sh\nsleep 30 &\necho '{}'\n").unwrap();
         std::fs::set_permissions(&lingering, std::fs::Permissions::from_mode(0o755)).unwrap();
         let began = Instant::now();
         let held = run(&lingering, "s1");
-        assert!(held.timed_out, "asked again later");
+        assert!(held.success && !held.timed_out);
+        assert_eq!(held.stdout, b"{}\n");
         assert!(began.elapsed() < Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&dir);
     }
