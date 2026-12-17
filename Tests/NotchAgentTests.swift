@@ -3167,7 +3167,19 @@ enum NotchAgentTests {
         suite.expect(NotchAgentSupport.tiles(cards: [.limits, .trend], providers: [.claude, .codex, .copilot])
                         == [limits, codex, trend] && !AgentProvider.copilot.reportsLimits
                         && !NotchAgentSupport.tiles(cards: [.limits], providers: [.copilot]).contains(copilot),
-                     "only agents whose local logs report plan allowances get a limits card")
+                     "only agents that report plan allowances get a limits card")
+        suite.expect(NotchAgentSupport.tiles(cards: [.limits], providers: [.grok])
+                        == [NotchAgentTile(card: .limits, provider: .grok)] && AgentProvider.grok.reportsLimits,
+                     "Grok's plan limit, asked of its CLI, gets a limits card like Claude's and Codex's")
+        let grokSwitch = defaults.object(forKey: DefaultsKey.notchAgentsGrok)
+        defaults.set(false, forKey: DefaultsKey.notchAgentsGrok)
+        let withoutGrok = NotchSessionLimitsSupport.readProviders(in: defaults)
+        defaults.removeObject(forKey: DefaultsKey.notchAgentsGrok)
+        suite.expect(NotchSessionLimitsSupport.providers == [.claude, .codex, .grok]
+                        && withoutGrok == [.claude, .codex]
+                        && NotchSessionLimitsSupport.readProviders(in: defaults) == [.claude, .codex, .grok],
+                     "Sessions shows Grok's limit too, while AI Agents has Grok on")
+        if let grokSwitch { defaults.set(grokSwitch, forKey: DefaultsKey.notchAgentsGrok) }
         let resets = NotchAgentTile(card: .resets, provider: .codex)
         suite.expect(NotchAgentSupport.tiles(cards: [.resets, .spend], providers: [.claude, .codex, .copilot]) == [resets, spend]
                         && NotchAgentSupport.tiles(cards: [.resets, .spend], providers: [.claude, .copilot]) == [spend],

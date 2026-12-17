@@ -457,6 +457,7 @@ if (( TEST )); then
         Sources/Openbar/Services/AgentUsage/CodexProfileLimitsService.swift
         Sources/Openbar/Services/AgentUsage/AgentOpenCodeReader.swift
         Sources/Openbar/Services/AgentUsage/AgentGrokReader.swift
+        Sources/Openbar/Services/AgentUsage/AgentGrokServer.swift
         Sources/Openbar/Services/Notch/NotchGestureSupport.swift
         Sources/Openbar/Services/Notch/NotchSectionPaging.swift
         Sources/Openbar/Services/Notch/NotchSliderEditing.swift

@@ -25,12 +25,12 @@ Path abbreviations used in `file:line` refs:
 
 ## 0. Executive summary
 
-* There are five providers: `claude`, `codex`, `opencode`, `copilot` and `grok` (`AU/AgentUsageModels.swift:8-33`). Their display names are "Claude", "Codex", "OpenCode", "GitHub Copilot" and "Grok". Copilot and Grok never report plan limits (`reportsLimits`, `:32`). Grok's usage comes from `grok usage <session-id>`, run when a session folder under `~/.grok/sessions` changed (`AgentGrokReader.swift`, `agent_usage/grok.rs`); its cost is the one the CLI reports, or none.
+* There are five providers: `claude`, `codex`, `opencode`, `copilot` and `grok` (`AU/AgentUsageModels.swift:8-33`). Their display names are "Claude", "Codex", "OpenCode", "GitHub Copilot" and "Grok". Copilot never reports plan limits (`reportsLimits`, `:35`); Grok's come from its CLI (§5.1). Grok's usage comes from `grok usage <session-id>`, run when a session folder under `~/.grok/sessions` changed (`AgentGrokReader.swift`, `agent_usage/grok.rs`); its cost is the one the CLI reports, or none.
 * **Everything is local, read-only file parsing**, with four exceptions:
   1. **Claude account limits.** The app spawns the user's own `claude` CLI in headless stream-json mode and sends a `get_usage` control request (§2.2). The app never touches tokens or the Keychain.
   2. **Codex account limits and banked resets.** The app spawns `codex app-server` and speaks JSON-RPC: `account/read`, `account/rateLimits/read` and `account/rateLimitResetCredit/consume` (§3.3). Again no credential is read by the app.
   3. **Price list.** The app does one HTTPS GET per day of a JSON file on GitHub (§6).
-  4. **Grok usage.** The app runs the user's own `grok usage <session-id>` (xAI's own `~/.grok/bin/grok` first) for a session folder whose `summary.json` or `updates.jsonl` changed, at most every 10 s per session, with only the environment it needs to find its folder.
+  4. **Grok usage and plan limit.** The app runs `grok agent stdio` and asks it `x.ai/billing` for the plan's limit (§5.1), and runs the user's own `grok usage <session-id>` (xAI's own `~/.grok/bin/grok` first) for a session folder whose `summary.json` or `updates.jsonl` changed, at most every 10 s per session, with only the environment it needs to find its folder.
 * **The Mac build reads no credentials and makes no Keychain calls** in this section. All auth is delegated to the vendor CLIs, which find their own sign-in. On Windows that means **Windows Credential Manager does not need to be touched**: `claude.exe` and `codex` resolve their own credentials. On Windows Claude Code keeps OAuth credentials in `%USERPROFILE%\.claude\.credentials.json` (needs verification), and Codex keeps them in `%USERPROFILE%\.codex\auth.json` or the OS keyring, depending on its `cli_auth_credentials_store` config (needs verification).
 * **Costs are "API value".** Tokens are priced at public API list prices. This is not what the user pays on a plan (`STR` `valueNote`).
 * History covers 91 days (13 weeks) (`AU/AgentUsageSummary.swift:85`). Counters persist in a binary archive so a relaunch only reads newly appended bytes (§7).
@@ -448,6 +448,17 @@ Line types used (shapes observed on this Mac, Codex CLI 2026-09):
     * Records are `isAggregate` and priced at base rates, never long-context.
 * Copilot usage never feeds a live turn's tokens or cost; a turn is activity only (`AU/AgentUsageStore.swift:65-68`).
 * There are no limits and no plan. The Limits card is not created for Copilot (`reportsLimits == false`).
+
+### 5.1 Grok plan limit (`AU/AgentGrokServer.swift`, `agent_usage/grok_plan.rs`)
+
+* Asked of the same `grok` the usage is read with, as `grok agent stdio` (the Agent Client Protocol, JSON-RPC a line on stdio), with the app's environment and `PATH` led by the CLI's folder; 20 s for the whole conversation, stderr dropped.
+* `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"openbar",…}}}`, then `{"jsonrpc":"2.0","id":2,"method":"_x.ai/billing","params":{}}`. Notifications and other ids are skipped. Grok's `/usage` reads the same method (`xai-grok-shell/src/extensions/billing.rs`, `credit_balance_from_config` in `xai-grok-pager`).
+* Answer: `config.creditUsagePercent` (0–100, left out when 0) and `config.currentPeriod {type, start, end}` (RFC 3339; `type` is `USAGE_PERIOD_TYPE_WEEKLY` or `…_MONTHLY`), else the older `used.val` / `monthlyLimit.val` (cents, sign ignored) and `billingPeriodStart`/`billingPeriodEnd`; `subscription_tier` names the plan.
+  * One window, scope none, `resetsAt` = the period's end, minutes = end − start (a week when weekly and unknown): weekly → id `grok.weekly`, kind weekly, labelled "Weekly limit"; monthly → `grok.monthly`, kind other; otherwise `grok.period`, kind by length. Source `account`.
+  * No `config`, or none of those fields: no plan (no limits, no plan chip).
+* Errors: `-32601` / "method not found" → outdated; `-32000` or auth wording → needs sign-in (API-key sign-ins have no plan); other → refused; no answer → unreachable.
+* Cadence as Claude's (§2.2): every 60 s with the page visible, 300 s otherwise, only while limits are in use and Grok is on; needs sign-in, no plan, missing or outdated wait 1800 s; unreachable and refused double from 300 s to 1800 s and keep the last reading until its windows renew (`claude::current`), the others drop it and the plan. Reading starts over (no wait) when the reader restarts or the Mac comes back online. Like Claude's, a reading 30 min old shows dimmed (`limitsAreStale`). With none, the card says "Limits appear once Grok CLI is signed in with a plan" (`grokWaitingForLimits`).
+* With the AI section off and Sessions showing limits, Grok (when its toggle is on) is read for its limit only: no Grok session folder is read and `grok usage` is never run. Switching between that and the full section with Grok on restarts the reader, so its session folders are read again or let go. The Sessions strip considers Claude, Codex and Grok (`NotchSessionLimitsSupport.providers`, `LIMIT_PROVIDERS`), and the phone's `/usage` lists Grok after Codex (`phone/control.rs` `usage_entries`, `TelegramBridge`).
 
 ---
 

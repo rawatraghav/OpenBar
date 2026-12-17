@@ -73,6 +73,7 @@ pub(crate) fn agent_executable(name: &str) -> Option<std::path::PathBuf> {
 mod codex;
 mod files;
 mod grok;
+mod grok_plan;
 mod model;
 // The database and network reads are Windows-only; their pure parts are tested everywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -268,7 +269,7 @@ pub fn start<R: Runtime>(app: AppHandle<R>, state: State) {
 
 /// `Openbar.exe --agents-probe <file> [--limits]`: reads every log once,
 /// as the island does at launch, and writes the snapshot with where the logs
-/// and CLIs were found. `--limits` also asks Claude Code and Codex for the
+/// and CLIs were found. `--limits` also asks Claude Code, Codex and Grok for the
 /// account limits, and lists every Codex home Settings would find with its
 /// own check (`codexHomes`). It never spends a reset and never writes the archive.
 pub fn probe_main(path: &str, limits: bool) -> ! {
@@ -312,6 +313,12 @@ pub fn probe_main(path: &str, limits: bool) -> ! {
             }
             Err(f) => json!(f.key()),
         };
+        out["grokCheck"] = match grok_plan::check(&model::now) {
+            Ok(r) => {
+                json!({"plan": r.plan, "windows": r.limits.windows.iter().map(summary::WindowOut::from).collect::<Vec<_>>()})
+            }
+            Err(f) => json!(f.key()),
+        };
         // Every Codex home Settings would find, each asked as its card would be.
         let homes = files::home().map_or_else(Vec::new, |home| {
             profiles::discover(&home, files::codex_home().as_deref(), "Default")
@@ -339,8 +346,9 @@ struct Settings {
     /// The AI section itself is on.
     section: bool,
     /// Read only for Sessions' plan limits, with the AI section off: only
-    /// Claude and Codex are read, only limits are published, and only their
-    /// alerts are told (NotchSessionLimitsSupport.readsAlone).
+    /// Claude's, Codex's and Grok's limits are read, only limits are
+    /// published, and only their alerts are told
+    /// (NotchSessionLimitsSupport.readsAlone).
     limits_only: bool,
     providers: Vec<Provider>,
     finish_minimum: Option<f64>,
@@ -414,7 +422,13 @@ fn settings(prefs: &Value) -> Settings {
         providers = Provider::ALL.to_vec();
     }
     if limits_only {
+        // Grok's plan limit comes from its CLI, not its sessions: none of
+        // them is read for it (`begin`).
+        let grok = providers.contains(&Provider::Grok);
         providers = vec![Provider::Claude, Provider::Codex];
+        if grok {
+            providers.push(Provider::Grok);
+        }
     }
     let limit_threshold = flag("agentsLimitAlert", true)
         .then(|| number("agentsLimitThreshold", 80.0).clamp(1.0, 100.0));
@@ -442,6 +456,7 @@ fn settings(prefs: &Value) -> Settings {
 /// What finished in the background.
 enum Job {
     Claude(Result<Limits, claude::Failure>),
+    Grok(Result<grok_plan::Reading, grok_plan::Failure>),
     /// Another Claude account's check, by its id, with its plan (#216).
     OtherClaude(String, Result<Limits, claude::Failure>, Option<String>),
     /// A check's answer, with the redeems that had begun when it started.
@@ -456,6 +471,27 @@ enum Job {
         profiles::Check,
         Result<profiles::Reading, profiles::Failure>,
     ),
+}
+
+/// Grok's plan limit, asked of its CLI (`grok_plan`).
+struct GrokPlan {
+    plan: Option<String>,
+    failure: Option<grok_plan::Failure>,
+    streak: u32,
+    attempted: Time,
+    checking: bool,
+}
+
+impl Default for GrokPlan {
+    fn default() -> GrokPlan {
+        GrokPlan {
+            plan: None,
+            failure: None,
+            streak: 0,
+            attempted: f64::NEG_INFINITY,
+            checking: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -504,6 +540,9 @@ struct Service {
     /// When the last account check began; the next is due an interval later.
     claude_attempted: Time,
     claude_checking: bool,
+    grok: GrokPlan,
+    /// Whether `begin` ran for Sessions alone, which leaves Grok's roots out.
+    read_limits_only: bool,
     app_samples: Vec<claude_app::Sample>,
     app_modified: Option<SystemTime>,
     previous_limits: HashMap<Provider, Limits>,
@@ -546,6 +585,8 @@ impl Service {
             claude_streak: 0,
             claude_attempted: f64::NEG_INFINITY,
             claude_checking: false,
+            grok: GrokPlan::default(),
+            read_limits_only: false,
             app_samples: vec![],
             app_modified: None,
             previous_limits: HashMap::new(),
@@ -589,7 +630,7 @@ impl Service {
             self.state.control.lock().unwrap().accounts.clear();
             return;
         }
-        if self.running.as_ref() != Some(&settings.providers) {
+        if self.starts_over(&settings) {
             if self.running.is_some() {
                 // A provider switched on is read from the start of its logs.
                 self.stop(false);
@@ -612,6 +653,15 @@ impl Service {
         if now - self.last_save >= SAVE {
             self.save(now);
         }
+    }
+
+    /// Another set of agents is read from the start. Sessions alone reads
+    /// none of Grok's sessions (`begin`), so going to or from it with Grok on
+    /// starts over too.
+    fn starts_over(&self, settings: &Settings) -> bool {
+        self.running.as_ref() != Some(&settings.providers)
+            || (settings.providers.contains(&Provider::Grok)
+                && self.read_limits_only != settings.limits_only)
     }
 
     fn providers(&self) -> &[Provider] {
@@ -644,9 +694,12 @@ impl Service {
         ) {
             pricing::install(list);
         }
+        let limits_only = self.settings.as_ref().is_some_and(|s| s.limits_only);
+        self.read_limits_only = limits_only;
         self.roots = roots
             .into_iter()
             .filter(|r| providers.contains(&r.provider))
+            .filter(|r| !(limits_only && r.provider == Provider::Grok))
             .collect();
         self.running = Some(providers.clone());
         self.store = Store::default();
@@ -723,6 +776,11 @@ impl Service {
         self.claude_org = None;
         self.claude_profile_modified = None;
         self.claude_account = None;
+        // Asked again at once when reading starts over, as Claude is.
+        self.grok = GrokPlan {
+            checking: self.grok.checking,
+            ..GrokPlan::default()
+        };
         self.app_samples.clear();
         self.app_modified = None;
         self.previous_limits.clear();
@@ -958,6 +1016,17 @@ impl Service {
                 let _ = tx.send(Job::Claude(claude::check(&model::now)));
             });
         }
+        // Grok's plan limit, as often as Claude's.
+        let due =
+            self.grok.attempted + grok_plan::interval(self.grok.failure, self.grok.streak, page);
+        if self.on(Provider::Grok) && in_use && !self.grok.checking && now >= due {
+            self.grok.attempted = now;
+            self.grok.checking = true;
+            let tx = self.jobs.0.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Job::Grok(grok_plan::check(&model::now)));
+            });
+        }
         // Codex's banked resets (§3.4).
         if let Some(force) = resets_request {
             let settled = matches!(
@@ -1179,6 +1248,38 @@ impl Service {
                         self.claude_failure = Some(failure);
                     }
                 }
+            }
+            Job::Grok(result) => {
+                self.grok.checking = false;
+                match result {
+                    // Turned off while it was asked: nothing of it shows.
+                    _ if !self.on(Provider::Grok) => {}
+                    Ok(reading) => {
+                        self.grok.failure = None;
+                        self.grok.streak = 0;
+                        self.grok.plan = reading.plan;
+                        self.store.set_limits(reading.limits);
+                        self.check_limits();
+                    }
+                    Err(failure) => {
+                        let passing = matches!(
+                            failure,
+                            grok_plan::Failure::Unreachable | grok_plan::Failure::Refused
+                        );
+                        self.grok.streak = if passing { self.grok.streak + 1 } else { 0 };
+                        self.grok.failure = Some(failure);
+                        // Signed out, or no plan any more: the last reading is
+                        // not this account's. One that did not answer keeps it
+                        // until its windows renew, as Claude's (`claude::current`).
+                        let lapsed =
+                            claude::current(self.store.limits.get(&Provider::Grok), now).is_none();
+                        if !passing || lapsed {
+                            self.grok.plan = None;
+                            self.store.limits.remove(&Provider::Grok);
+                        }
+                    }
+                }
+                self.dirty = true;
             }
             Job::Resets(result, redeems) => {
                 self.resets.checking = false;
@@ -1477,6 +1578,15 @@ impl Service {
         {
             plans.insert(Provider::Codex, plan);
         }
+        if let Some(name) = &self.grok.plan {
+            plans.insert(
+                Provider::Grok,
+                Plan {
+                    name: name.clone(),
+                    monthly_price: None,
+                },
+            );
+        }
         // For Sessions alone, nothing but the limits: no turn at work, spend
         // or history reaches the island while the AI section is off.
         let limits_only = self.settings.as_ref().is_some_and(|s| s.limits_only);
@@ -1745,7 +1855,13 @@ mod tests {
             &json!({"island": {"sections": {"agents": false}, "agentsLimitAlert": false}}),
         );
         assert!(alone.enabled && !alone.section && alone.limits_only);
-        assert_eq!(alone.providers, vec![Provider::Claude, Provider::Codex]);
+        assert_eq!(
+            alone.providers,
+            vec![Provider::Claude, Provider::Codex, Provider::Grok]
+        );
+        let no_grok =
+            settings(&json!({"island": {"sections": {"agents": false}, "agentsGrok": false}}));
+        assert_eq!(no_grok.providers, vec![Provider::Claude, Provider::Codex]);
         assert!(alone.limits_without_page, "Sessions shows them");
         assert!(
             !alone.checks_accounts(),
@@ -1966,5 +2082,76 @@ mod tests {
             "only limit alerts are told"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn grok_plan_limit_and_name_reach_the_snapshot_until_it_signs_out() {
+        let now = model::now();
+        let mut h =
+            harness(json!({"island": {"agentsPriceUpdates": false, "agentsLimitAlert": false}}));
+        h.service.settings = Some(settings(&(h.service.prefs)()));
+        h.service.begin(vec![], now);
+        let answer = json!({"config": {"creditUsagePercent": 42, "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2099-12-21T00:00:00Z"}}, "subscription_tier": "SuperGrok"});
+        h.service
+            .finish(Job::Grok(grok_plan::reading(&answer, now)), now);
+        h.service.publish(now);
+        let snapshot = h.service.state.snapshot.lock().unwrap().clone();
+        assert_eq!(
+            snapshot["limits"]["grok"]["windows"][0]["usedPercent"],
+            42.0
+        );
+        assert_eq!(snapshot["limits"]["grok"]["windows"][0]["kind"], "weekly");
+        assert_eq!(snapshot["plans"]["grok"]["name"], "SuperGrok");
+        // One that did not answer keeps the reading.
+        h.service
+            .finish(Job::Grok(Err(grok_plan::Failure::Unreachable)), now);
+        h.service.publish(now);
+        let kept = h.service.state.snapshot.lock().unwrap().clone();
+        assert_eq!(kept["limits"]["grok"]["windows"][0]["usedPercent"], 42.0);
+        assert_eq!(h.service.grok.streak, 1);
+        h.service
+            .finish(Job::Grok(Err(grok_plan::Failure::NeedsSignIn)), now);
+        h.service.publish(now);
+        let gone = h.service.state.snapshot.lock().unwrap().clone();
+        assert!(gone["limits"].get("grok").is_none(), "{}", gone["limits"]);
+        assert!(gone["plans"].get("grok").is_none());
+        assert_eq!(h.service.grok.streak, 0);
+    }
+
+    #[test]
+    fn sessions_alone_read_no_grok_session_for_its_limit() {
+        let dir = std::env::temp_dir().join(format!("openbar-grok-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut h = harness(
+            json!({"island": {"sections": {"agents": false}, "agentsPriceUpdates": false, "agentsLimitAlert": false}}),
+        );
+        h.service.settings = Some(settings(&(h.service.prefs)()));
+        assert!(h.service.settings.as_ref().unwrap().limits_only);
+        h.service.begin(
+            vec![Root {
+                provider: Provider::Grok,
+                path: dir.clone(),
+            }],
+            model::now(),
+        );
+        assert!(h.service.on(Provider::Grok), "its limit is still asked for");
+        assert!(h.service.roots.is_empty(), "but no session of it is read");
+        // The same three agents with the AI section on: Grok's sessions are
+        // read again, so reading starts over, and the other way round.
+        let full = settings(&json!({"island": {"agentsOpenCode": false, "agentsCopilot": false}}));
+        assert_eq!(Some(&full.providers), h.service.running.as_ref());
+        assert!(h.service.starts_over(&full));
+        assert!(!h.service.starts_over(h.service.settings.as_ref().unwrap()));
+        let no_grok =
+            settings(&json!({"island": {"sections": {"agents": false}, "agentsGrok": false}}));
+        h.service.settings = Some(no_grok.clone());
+        h.service.begin(vec![], model::now());
+        let without = settings(
+            &json!({"island": {"agentsOpenCode": false, "agentsCopilot": false, "agentsGrok": false}}),
+        );
+        assert!(
+            !h.service.starts_over(&without),
+            "without Grok the mode alone changes nothing read"
+        );
     }
 }

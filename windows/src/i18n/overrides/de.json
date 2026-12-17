@@ -703,7 +703,7 @@
   "notchClaudeSessions.limited": "Limit erreicht",
   "notchClaudeSessions.resumesFormat": "weiter ab %@",
   "notchClaudeSessions.limitsSetting": "Tariflimits anzeigen",
-  "windows.settings.sessions.limitsCaption": "Zeigt ein Claude- oder Codex-Limit im Streifen, sobald es nahe ist, und sagt, wann eine vom Limit gestoppte Sitzung weitergeht. Ist AI Agents aus, liest die Insel die Limits dafür weiter.",
+  "windows.settings.sessions.limitsCaption": "Zeigt ein Claude-, Codex- oder Grok-Limit im Streifen, sobald es nahe ist, und sagt, wann eine vom Limit gestoppte Sitzung weitergeht. Ist AI Agents aus, liest die Insel die Limits dafür weiter.",
   "windows.sessions.answerInAgent": "Beantworte das in %@.",
   "windows.sessions.onlyAgentAnswers": "Das kann nur %@ beantworten.",
   "windows.sessions.replyInAgent": "In %@ antworten",

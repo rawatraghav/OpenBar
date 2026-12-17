@@ -30,8 +30,9 @@ enum AgentProvider: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    /// Whether the provider records a plan allowance in its local logs.
-    var reportsLimits: Bool { self != .copilot && self != .grok }
+    /// Whether the provider has a plan allowance to show: in its local logs,
+    /// or, for Grok, asked of its CLI.
+    var reportsLimits: Bool { self != .copilot }
 
     /// Whether the provider reports what each response cost. Such a cost is
     /// kept as it was reported, never replaced by one worked out from the

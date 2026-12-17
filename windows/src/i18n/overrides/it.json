@@ -703,7 +703,7 @@
   "notchClaudeSessions.limited": "Limite raggiunto",
   "notchClaudeSessions.resumesFormat": "riprende %@",
   "notchClaudeSessions.limitsSetting": "Mostra i limiti del piano",
-  "windows.settings.sessions.limitsCaption": "Mostra un limite di Claude o Codex sulla striscia quando si avvicina e dice quando riprende una sessione fermata dal limite. Con AI Agents disattivato, l’isola continua a leggere i limiti per questo.",
+  "windows.settings.sessions.limitsCaption": "Mostra un limite di Claude, Codex o Grok sulla striscia quando si avvicina e dice quando riprende una sessione fermata dal limite. Con AI Agents disattivato, l’isola continua a leggere i limiti per questo.",
   "windows.sessions.answerInAgent": "Rispondi a questa in %@.",
   "windows.sessions.onlyAgentAnswers": "Solo %@ può rispondere a questa.",
   "windows.sessions.replyInAgent": "Rispondi in %@",

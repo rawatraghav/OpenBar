@@ -182,8 +182,8 @@ export function resetTime(ms: number, now: number = Date.now(), short = false): 
   ).format(date);
 }
 
-/** Copilot and Grok never report plan limits (AgentProvider.reportsLimits). */
-export const reportsLimits = (p: Provider) => p !== "copilot" && p !== "grok";
+/** Copilot never reports plan limits (AgentProvider.reportsLimits). */
+export const reportsLimits = (p: Provider) => p !== "copilot";
 
 // MARK: Model names
 

@@ -133,6 +133,12 @@
   },
   {
     "file": "src/agents/strings.ts",
+    "key": "notchAgents.grokWaitingForLimits",
+    "english": "Limits appear once Grok CLI is signed in with a plan",
+    "source": "notchAgents.grokWaitingForLimits"
+  },
+  {
+    "file": "src/agents/strings.ts",
     "key": "notchAgents.waitingForLimits",
     "english": "Limits appear after the next reply",
     "source": "notchAgents.waitingForLimits"

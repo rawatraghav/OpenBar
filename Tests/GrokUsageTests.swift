@@ -15,6 +15,7 @@ enum GrokUsageTests {
         storing(suite)
         askingTheCLI(suite)
         discovery(suite)
+        planLimit(suite)
     }
 
     private static let now = Date(timeIntervalSince1970: 1_790_000_000)
@@ -372,6 +373,78 @@ enum GrokUsageTests {
                                                 maxOutputBytes: 1 << 10, discardingErrors: true)
             suite.expect(echo.status == 0 && String(data: echo.output, encoding: .utf8) == "{\"a\":1}\n",
                          "what grok warns about on stderr stays out of the JSON")
+        }
+    }
+
+    // MARK: Plan limit
+
+    /// `grok agent stdio` answers `x.ai/billing` with the allowance Grok's
+    /// own `/usage` shows (grok_plan.rs has the same cases).
+    private static func planLimit(_ suite: TestSuite) {
+        func answer(_ text: String) -> [String: Any] {
+            (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+        }
+        suite.run("grok's weekly allowance is a weekly window that resets at the period end") {
+            let reading = try? AgentGrokServer.reading(answer(#"{"config":{"creditUsagePercent":37.5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-14T00:00:00Z","end":"2026-12-21T00:00:00Z"}},"subscription_tier":"SuperGrok"}"#),
+                                                       observed: now).get()
+            let window = reading?.limits.windows.first
+            suite.expect(reading?.plan == "SuperGrok", "the plan's name comes along")
+            suite.expect(reading?.limits.provider == .grok && reading?.limits.source == .account, "asked of the account")
+            suite.expect(window?.id == "grok.weekly" && window?.kind == .weekly && window?.minutes == 10_080,
+                         "a week long")
+            suite.expect(window?.usedPercent == 37.5 && window?.scope == nil, "the share Grok shows")
+            suite.expect(window?.resetsAt == Date(timeIntervalSince1970: 1_797_811_200), "it renews at the period end")
+        }
+        suite.run("grok's older fields and a monthly period still read") {
+            let older = AgentGrokServer.limits(answer(#"{"config":{"monthlyLimit":{"val":-5000},"used":{"val":-1250},"billingPeriodStart":"2026-12-01T00:00:00Z","billingPeriodEnd":"2026-12-31T00:00:00Z"}}"#),
+                                               observed: now)?.windows.first
+            suite.expect(older?.usedPercent == 25 && older?.minutes == 30 * 1440 && older?.kind == .other,
+                         "used of the monthly limit, over the period's length")
+            let monthly = AgentGrokServer.limits(answer(#"{"config":{"creditUsagePercent":120,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","end":"2026-12-31T00:00:00Z"}}}"#),
+                                                 observed: now)?.windows.first
+            suite.expect(monthly?.id == "grok.monthly" && monthly?.usedPercent == 100, "a month, capped at 100%")
+            let fresh = AgentGrokServer.limits(answer(#"{"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}}}"#),
+                                               observed: now)?.windows.first
+            suite.expect(fresh?.usedPercent == 0, "Grok leaves out a zero: nothing used yet")
+            for none in [#"{}"#, #"{"config":null}"#, #"{"config":{"history":[]}}"#] {
+                suite.expect(AgentGrokServer.reading(answer(none), observed: now) == .failure(.noPlan), "no allowance: \(none)")
+            }
+        }
+        suite.run("grok's errors say whether to sign in, update or wait") {
+            suite.expect(AgentGrokServer.failure(["code": -32000, "message": "Authentication required"]) == .needsSignIn,
+                         "signed out")
+            suite.expect(AgentGrokServer.failure(["code": -32601, "message": "Method not found"]) == .outdated,
+                         "too old for x.ai/billing")
+            suite.expect(AgentGrokServer.failure(["code": -32603, "data": "Billing service error: HTTP 503"]) == .refused,
+                         "its service failed")
+            suite.expect(AgentGrokServer.interval(after: nil, pageVisible: true) == 60
+                         && AgentGrokServer.interval(after: nil, pageVisible: false) == 300
+                         && AgentGrokServer.interval(after: .needsSignIn, pageVisible: true) == 1800
+                         && AgentGrokServer.interval(after: .unreachable, repeated: 9, pageVisible: true) == 1800,
+                         "checked as often as Claude, and failures back off")
+        }
+        suite.run("a real conversation with grok agent stdio brings the allowance") {
+            let home = temporaryHome()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let grok = home.appending(path: "grok")
+            let billing = #"{"jsonrpc":"2.0","id":2,"result":{"config":{"creditUsagePercent":61,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-21T00:00:00Z"}},"subscription_tier":"SuperGrok Heavy"}}"#
+            let script = """
+            #!/bin/sh
+            [ "$1 $2" = 'agent stdio' ] || exit 2
+            echo 'not json'
+            while IFS= read -r line; do
+              case "$line" in
+                *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+                *'"_x.ai/billing"'*) echo '{"jsonrpc":"2.0","method":"_x.ai/notice","params":{}}'; echo '\(billing)' ;;
+              esac
+            done
+
+            """
+            try? Data(script.utf8).write(to: grok)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: grok.path)
+            let reading = try? AgentGrokServer.check(grok, environment: ["PATH": "/usr/bin:/bin"], now: { now }).get()
+            suite.expect(reading?.plan == "SuperGrok Heavy" && reading?.limits.windows.first?.usedPercent == 61
+                         && reading?.limits.observedAt == now, "initialize, then x.ai/billing")
         }
     }
 
