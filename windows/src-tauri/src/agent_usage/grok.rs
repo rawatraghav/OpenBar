@@ -207,15 +207,26 @@ fn hidden(name: &std::ffi::OsStr) -> bool {
 }
 
 /// The folder Grok ran in, which it names the session's parent folder after,
-/// percent-encoded.
+/// percent-encoded. A path too long for that gets a `<slug>-<hash>` folder
+/// with the path in a `.cwd` file inside (`decode_cwd_from_dirname` in
+/// `xai-grok-config/src/paths.rs`).
 pub fn project_of(session: &Path) -> String {
-    let folder = session
-        .parent()
+    let parent = session.parent();
+    let folder = parent
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let path = percent_decode(&folder);
-    if path.starts_with('/') || path.chars().nth(1) == Some(':') {
+    let absolute = |path: &str| path.starts_with('/') || path.chars().nth(1) == Some(':');
+    let decoded = percent_decode(&folder);
+    let path = if absolute(&decoded) {
+        decoded
+    } else {
+        parent
+            .and_then(|p| std::fs::read_to_string(p.join(".cwd")).ok())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    if absolute(&path) {
         parse::project_name(&path)
     } else {
         String::new()
@@ -252,9 +263,21 @@ pub fn json_from(output: &[u8]) -> Option<&[u8]> {
 
 // MARK: Asking the CLI
 
-/// The `grok` command, from the PATH and where its installer puts it.
+/// The `grok` command: the one xAI's installer puts in `~/.grok/bin` first,
+/// since other tools install a `grok` too (the npm `@vibe-kit/grok-cli`),
+/// then the PATH and the usual folders.
 pub fn executable() -> Option<PathBuf> {
-    super::agent_executable("grok")
+    home()
+        .map(|h| own_executable(&h))
+        .filter(|p| p.is_file())
+        .or_else(|| super::agent_executable("grok"))
+}
+
+/// Where xAI's installer puts `grok` (`grok_application` in grok-build's
+/// `xai-grok-config/src/paths.rs`).
+fn own_executable(home: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "grok.exe" } else { "grok" };
+    home.join(".grok").join("bin").join(name)
 }
 
 /// Runs `executable usage <session>` with nothing of the app's environment
@@ -302,12 +325,17 @@ pub fn run(executable: &Path, session: &str) -> Output {
             stdout: vec![],
         };
     };
+    // Read on a thread that hands its bytes over: a process the CLI left
+    // running can hold the pipe open, and waiting for it must not stall the
+    // service.
     let reader = child.stdout.take().map(|out| {
+        let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buffer = Vec::new();
             let _ = out.take(MAXIMUM_OUTPUT as u64).read_to_end(&mut buffer);
-            buffer
-        })
+            let _ = send.send(buffer);
+        });
+        receive
     });
     let deadline = Instant::now() + TIMEOUT;
     let (success, timed_out) = loop {
@@ -322,11 +350,13 @@ pub fn run(executable: &Path, session: &str) -> Output {
             Err(_) => break (false, false),
         }
     };
+    // Output still held open by something else counts as no answer in time.
+    let stdout = reader.map(|r| r.recv_timeout(Duration::from_secs(2)).ok());
     Output {
         success,
-        timed_out,
+        timed_out: timed_out || matches!(stdout, Some(None)),
         started: true,
-        stdout: reader.and_then(|r| r.join().ok()).unwrap_or_default(),
+        stdout: stdout.flatten().unwrap_or_default(),
     }
 }
 
@@ -676,6 +706,48 @@ mod tests {
     }
 
     #[test]
+    fn xais_own_grok_comes_first() {
+        let home = temporary("own");
+        let own = own_executable(&home);
+        assert!(own.ends_with(if cfg!(windows) {
+            ".grok/bin/grok.exe"
+        } else {
+            ".grok/bin/grok"
+        }));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_real_run_hands_over_what_the_cli_printed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temporary("run");
+        let script = dir.join("grok");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n[ \"$1 $2\" = \"usage s1\" ] || exit 1\necho noise >&2\necho '{\"turns\":[]}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ok = run(&script, "s1");
+        assert!(ok.started && ok.success && !ok.timed_out);
+        assert_eq!(json_from(&ok.stdout), Some(&b"{\"turns\":[]}"[..]));
+        let unknown = run(&script, "s2");
+        assert!(unknown.started && !unknown.success && !unknown.timed_out);
+        let missing = run(&dir.join("absent"), "s1");
+        assert!(!missing.started);
+        // Something the CLI left running holds the pipe: no wait for it.
+        let lingering = dir.join("lingering");
+        std::fs::write(&lingering, "#!/bin/sh\nsleep 30 &\necho '{}'\n").unwrap();
+        std::fs::set_permissions(&lingering, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let began = Instant::now();
+        let held = run(&lingering, "s1");
+        assert!(held.timed_out, "asked again later");
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_cli_is_asked_only_when_a_session_changed() {
         let root = temporary("ask");
         let id = "00000000-0000-7000-8000-000000000010";
@@ -797,6 +869,22 @@ mod tests {
         assert_eq!(names, ["recent"]);
         let recent = root.join("%2FUsers%2Fme%2Fapp").join("recent");
         assert_eq!(project_of(&recent), "app");
+        // A Windows folder, and a path too long for a folder name.
+        assert_eq!(
+            project_of(Path::new(
+                "C:/Users/me/.grok/sessions/C%3A%5CUsers%5Cme%5Crepo/s"
+            )),
+            "repo"
+        );
+        make("deep-0123456789abcdef/long", &["summary.json"]);
+        std::fs::write(
+            root.join("deep-0123456789abcdef/.cwd"),
+            "/Users/me/a/very/long/deep\n",
+        )
+        .unwrap();
+        assert_eq!(project_of(&root.join("deep-0123456789abcdef/long")), "deep");
+        make("slug-without-cwd/s", &["summary.json"]);
+        assert_eq!(project_of(&root.join("slug-without-cwd/s")), "");
         assert_eq!(percent_decode("%2FUsers%2Fme%20x%zz"), "/Users/me x%zz");
         assert_eq!(
             json_from(b"warning {x}\n{\"a\":1}\n"),

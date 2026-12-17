@@ -448,7 +448,9 @@ final class AgentUsageService: ObservableObject {
         }
         var changed = false
         for (path, cursor) in cursors
-        where working.contains(path) || now.timeIntervalSince(cursor.modified) < window {
+        where working.contains(path) || now.timeIntervalSince(cursor.modified) < window
+            // A Grok session whose CLI did not answer in time is asked again.
+            || (cursor.provider == .grok && cursor.lastRun > cursor.modified && now.timeIntervalSince(cursor.lastRun) < window) {
             if cursor.provider == .opencode {
                 // A database changes in place: its write-ahead log grows instead.
                 if let modified = AgentOpenCodeReader.modified(path), modified <= cursor.modified { continue }

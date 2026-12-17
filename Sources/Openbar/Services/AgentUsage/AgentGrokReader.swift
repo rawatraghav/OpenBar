@@ -78,10 +78,17 @@ enum AgentGrokReader {
     }
 
     /// The folder Grok ran in, which it names the session's parent folder
-    /// after, percent-encoded.
+    /// after, percent-encoded. A path too long for that gets a
+    /// `<slug>-<hash>` folder with the path in a `.cwd` file inside
+    /// (`decode_cwd_from_dirname` in `xai-grok-config/src/paths.rs`).
     static func project(of session: String) -> String {
-        let folder = URL(fileURLWithPath: session).deletingLastPathComponent().lastPathComponent
-        let path = folder.removingPercentEncoding ?? folder
+        let parent = URL(fileURLWithPath: session).deletingLastPathComponent()
+        let folder = parent.lastPathComponent
+        var path = folder.removingPercentEncoding ?? folder
+        if !path.hasPrefix("/") {
+            path = ((try? String(contentsOf: parent.appending(path: ".cwd"), encoding: .utf8)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         return path.hasPrefix("/") ? AgentLogParser.projectName(path) : ""
     }
 
@@ -93,8 +100,12 @@ enum AgentGrokReader {
     }
 
     /// The environment the CLI needs to find its folder, and nothing else.
-    static func environment(home: URL, base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        var environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+    /// The folder `grok` is in comes first on the PATH, as for the other CLIs.
+    static func environment(home: URL, executable: String? = nil,
+                            base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        let system = "/usr/bin:/bin:/usr/sbin:/sbin"
+        let folder = executable.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+        var environment = ["HOME": home.path, "PATH": folder.map { "\($0):\(system)" } ?? system]
         if let grokHome = base["GROK_HOME"], !grokHome.isEmpty { environment["GROK_HOME"] = grokHome }
         return environment
     }
@@ -144,7 +155,10 @@ enum AgentGrokReader {
     }
 
     static func defaultRun(_ executable: String, _ arguments: [String]) -> BoundedProcessRunner.Result {
+        // Only stdout is the JSON: a warning on stderr is left out of it.
         BoundedProcessRunner.run(executable, arguments, timeout: timeout, maxOutputBytes: maximumOutput,
-                                 environment: environment(home: FileManager.default.homeDirectoryForCurrentUser))
+                                 environment: environment(home: FileManager.default.homeDirectoryForCurrentUser,
+                                                          executable: executable),
+                                 discardingErrors: true)
     }
 }

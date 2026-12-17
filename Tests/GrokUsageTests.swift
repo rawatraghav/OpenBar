@@ -348,11 +348,13 @@ enum GrokUsageTests {
             suite.expect(AgentGrokReader.executable(home: home, path: "") == binary.path,
                          "grok is found in ~/.local/bin without a PATH")
             let own = home.appending(path: ".grok/bin", directoryHint: .isDirectory)
-            try? FileManager.default.removeItem(at: binary)
             try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
             let other = own.appending(path: "grok")
             try? Data("#!/bin/sh\n".utf8).write(to: other)
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: other.path)
+            suite.expect(AgentGrokReader.executable(home: home, path: local.path) == other.path,
+                         "xAI's own grok in ~/.grok/bin comes before another grok (the npm @vibe-kit/grok-cli)")
+            try? FileManager.default.removeItem(at: binary)
             suite.expect(AgentGrokReader.executable(home: home, path: "") == other.path,
                          "grok is found in ~/.grok/bin too")
             try? FileManager.default.removeItem(at: other)
@@ -363,6 +365,13 @@ enum GrokUsageTests {
             suite.expect(AgentGrokReader.environment(home: home, base: ["GROK_HOME": "/x", "XAI_API_KEY": "secret"])
                             == ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "GROK_HOME": "/x"],
                          "the CLI gets its home and nothing of the app's environment")
+            suite.expect(AgentGrokReader.environment(home: home, executable: "/Users/me/.grok/bin/grok", base: [:])["PATH"]
+                            == "/Users/me/.grok/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                         "the folder grok is in comes first on its PATH")
+            let echo = BoundedProcessRunner.run("/bin/sh", ["-c", "echo '{oops}' >&2; echo '{\"a\":1}'"], timeout: 5,
+                                                maxOutputBytes: 1 << 10, discardingErrors: true)
+            suite.expect(echo.status == 0 && String(data: echo.output, encoding: .utf8) == "{\"a\":1}\n",
+                         "what grok warns about on stderr stays out of the JSON")
         }
     }
 
@@ -395,6 +404,12 @@ enum GrokUsageTests {
                          "only sessions written since the horizon, and only folders that hold one of the two files, are found")
             let path = root.appending(path: "%2FUsers%2Fme%2Fapp/recent").path
             suite.expect(AgentGrokReader.project(of: path) == "app", "the project is the folder Grok ran in")
+            make("deep-0123456789abcdef/long", files: ["summary.json"])
+            try? Data("/Users/me/a/very/long/deep\n".utf8).write(to: root.appending(path: "deep-0123456789abcdef/.cwd"))
+            make("slug-without-cwd/s", files: ["summary.json"])
+            suite.expect(AgentGrokReader.project(of: root.appending(path: "deep-0123456789abcdef/long").path) == "deep"
+                            && AgentGrokReader.project(of: root.appending(path: "slug-without-cwd/s").path) == "",
+                         "a path too long for a folder name is read from the .cwd file Grok writes beside its sessions")
             suite.expect(AgentGrokReader.session(ofChanged: path + "/updates.jsonl", under: root) == path
                             && AgentGrokReader.session(ofChanged: path + "/summary.json", under: root) == path
                             && AgentGrokReader.session(ofChanged: path + "/chat_history.jsonl", under: root) == nil
