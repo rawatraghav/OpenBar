@@ -25,7 +25,7 @@ Path abbreviations used in `file:line` refs:
 
 ## 0. Executive summary
 
-* There are four providers: `claude`, `codex`, `opencode` and `copilot` (`AU/AgentUsageModels.swift:8-33`). Their display names are "Claude", "Codex", "OpenCode" and "GitHub Copilot". Copilot never reports plan limits (`reportsLimits`, `:32`).
+* There are five providers: `claude`, `codex`, `opencode`, `copilot` and `grok` (`AU/AgentUsageModels.swift:8-33`). Their display names are "Claude", "Codex", "OpenCode", "GitHub Copilot" and "Grok". Copilot and Grok never report plan limits (`reportsLimits`, `:32`). Grok's usage comes from `grok usage <session-id>`, run when a session folder under `~/.grok/sessions` changed (`AgentGrokReader.swift`, `agent_usage/grok.rs`); its cost is the one the CLI reports, or none.
 * **Everything is local, read-only file parsing**, with three exceptions:
   1. **Claude account limits.** The app spawns the user's own `claude` CLI in headless stream-json mode and sends a `get_usage` control request (§2.2). The app never touches tokens or the Keychain.
   2. **Codex account limits and banked resets.** The app spawns `codex app-server` and speaks JSON-RPC: `account/read`, `account/rateLimits/read` and `account/rateLimitResetCredit/consume` (§3.3). Again no credential is read by the app.
